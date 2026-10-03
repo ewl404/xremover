@@ -20,6 +20,7 @@ def test_video_command_matches_user_settings():
         "-map_metadata -1", "-map_chapters -1", "-map 0:v:0", "-map 0:a?",
         "-c:v libx264", "-preset medium", "-crf 18", "-c:a aac", "-b:a 192k",
         "-movflags +faststart", "-pix_fmt yuv420p", "-fflags +bitexact",
+        "-metadata:s encoder=",
         "-progress pipe:1",
     ]:
         assert frag in s, frag

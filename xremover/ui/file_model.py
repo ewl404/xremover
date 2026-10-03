@@ -97,12 +97,28 @@ class FileTableModel(QAbstractTableModel):
         return len(new), skipped
 
     def remove_rows(self, rows: Iterable[int]) -> None:
-        for row in sorted(set(rows), reverse=True):
-            if 0 <= row < len(self._items):
-                self.beginRemoveRows(QModelIndex(), row, row)
-                item = self._items.pop(row)
+        valid = sorted({r for r in rows if 0 <= r < len(self._items)}, reverse=True)
+        # Agrupa em blocos contíguos (de trás para frente) e remove cada bloco de uma vez.
+        ranges: list[tuple[int, int]] = []
+        for r in valid:
+            if ranges and ranges[-1][0] == r + 1:
+                ranges[-1] = (r, ranges[-1][1])
+            else:
+                ranges.append((r, r))
+        if len(ranges) > 20:
+            drop = set(valid)
+            self.beginResetModel()
+            for r in drop:
+                self._keys.discard(self._key(self._items[r].path))
+            self._items = [it for i, it in enumerate(self._items) if i not in drop]
+            self.endResetModel()
+            return
+        for first, last in ranges:
+            self.beginRemoveRows(QModelIndex(), first, last)
+            for item in self._items[first:last + 1]:
                 self._keys.discard(self._key(item.path))
-                self.endRemoveRows()
+            del self._items[first:last + 1]
+            self.endRemoveRows()
         self._refresh_numbers()
 
     def clear(self) -> None:

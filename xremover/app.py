@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from pathlib import Path
 
 from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -71,7 +72,8 @@ def create_app(argv: list[str]) -> QApplication:
 def main() -> int:
     app = create_app(sys.argv)
     ffmpeg, ffprobe = find_tool("ffmpeg"), find_tool("ffprobe")
-    win = MainWindow(ffmpeg, ffprobe, ffmpeg_version(ffmpeg))
+    initial = [Path(a) for a in sys.argv[1:] if not a.startswith("-")]
+    win = MainWindow(ffmpeg, ffprobe, ffmpeg_version(ffmpeg), initial_paths=initial)
     win.show()
     _dark_title_bar(win)
     if not ffmpeg:

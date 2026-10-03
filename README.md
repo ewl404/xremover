@@ -5,7 +5,8 @@ e notificação do Windows ao terminar.
 
 ## Como usar
 1. Abra `dist\Xremover\Xremover.exe` (ou `run.bat` para rodar pelo código-fonte).
-2. **Adicionar arquivos** / **Adicionar pasta**, ou arraste e solte na janela.
+2. **Adicionar arquivos** / **Adicionar pasta**, ou arraste e solte na janela
+   (também dá para soltar arquivos/pastas em cima do `Xremover.exe` ou de um atalho dele).
 3. **Escolher…** a pasta de destino.
 4. Digite o **nome dos arquivos** (ex.: `VIDEO-TAL`).
 5. **Processar** → pode minimizar; quando terminar aparece uma notificação.
@@ -31,5 +32,6 @@ Se o número já existir na pasta, ele é pulado — **nada é sobrescrito**.
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pytest -q     # testes (usam o ffmpeg real)
+$env:XREMOVER_SLOW="1"; .\.venv\Scripts\python.exe -m pytest -q   # + teste com 1000 arquivos (~3 min)
 .\build.bat                                  # gera dist\Xremover\Xremover.exe
 ```

@@ -39,6 +39,15 @@ def list_folder(folder: Path) -> list[Path]:
         return []
 
 
+def expand_paths(paths: Iterable[Path]) -> list[Path]:
+    """Troca cada pasta pelos arquivos do seu nível superior; arquivos ficam como estão."""
+    out: list[Path] = []
+    for p in paths:
+        p = Path(p)
+        out.extend(list_folder(p) if p.is_dir() else [p])
+    return out
+
+
 def format_eta(seconds: float) -> str:
     seconds = int(max(0, seconds))
     if seconds < 60:
@@ -97,7 +106,8 @@ class DropZone(QFrame):
 
 class MainWindow(QMainWindow):
     def __init__(self, ffmpeg: Optional[str], ffprobe: Optional[str],
-                 ffmpeg_version: str = "", settings: Optional[QSettings] = None):
+                 ffmpeg_version: str = "", settings: Optional[QSettings] = None,
+                 initial_paths: Iterable[Path] = ()):
         super().__init__()
         self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
         self.settings = settings or QSettings("for404", "Xremover")
@@ -129,6 +139,9 @@ class MainWindow(QMainWindow):
         self.model.rowsRemoved.connect(self._on_list_changed)
         self.model.modelReset.connect(self._on_list_changed)
         self._on_list_changed()
+        initial = list(initial_paths)
+        if initial:
+            self.add_paths(expand_paths(initial))
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self, ffmpeg_version: str) -> None:
@@ -397,12 +410,6 @@ class MainWindow(QMainWindow):
             self.import_info.show()
         return added, skipped
 
-    def _expand(self, paths: Iterable[Path]) -> list[Path]:
-        out: list[Path] = []
-        for p in paths:
-            out.extend(list_folder(p) if p.is_dir() else [p])
-        return out
-
     @Slot()
     def pick_files(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(VIDEO_EXTS | IMAGE_EXTS))
@@ -458,7 +465,7 @@ class MainWindow(QMainWindow):
     def dropEvent(self, e) -> None:
         self.drop_zone.set_active(False)
         paths = [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
-        self.add_paths(self._expand(paths))
+        self.add_paths(expand_paths(paths))
         e.acceptProposedAction()
 
     # ---------------------------------------------------------------- state

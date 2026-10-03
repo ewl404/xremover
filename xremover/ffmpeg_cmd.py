@@ -59,6 +59,8 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str) -> list[str]:
             "-fflags", "+bitexact",
             "-flags:v", "+bitexact",
             "-flags:a", "+bitexact",
+            # Sem isso o ffmpeg grava "Lavc libx264" no cabeçalho de cada stream.
+            "-metadata:s", "encoder=",
         ]
     else:
         cmd += [
