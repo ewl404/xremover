@@ -284,7 +284,7 @@ class MainWindow(QMainWindow):
         self.preview.setObjectName("preview")
         self.preview.setWordWrap(True)
         self.preview.setTextFormat(Qt.PlainText)
-        self.preview.setMinimumHeight(96)
+        self.preview.setMinimumHeight(128)
         self.preview.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         lay.addWidget(self.preview)
 
@@ -375,6 +375,7 @@ class MainWindow(QMainWindow):
         out = self.settings.value("output_dir", "", str)
         if out:
             self.out_edit.setText(out)
+            self.out_edit.setToolTip(out)
         self.name_edit.setText(self.settings.value("base_name", "", str))
 
     def _save_settings(self) -> None:
@@ -428,6 +429,7 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "Escolher pasta de saída", start)
         if folder:
             self.out_edit.setText(str(Path(folder)))
+            self.out_edit.setToolTip(str(Path(folder)))
             self._save_settings()
             self._update_state()
 
@@ -516,6 +518,9 @@ class MainWindow(QMainWindow):
             self.preview.setText("Digite um nome para ver como os arquivos vão ficar.")
             return
         items = self.model.items
+        if items and not pending:
+            self.preview.setText("Todos os arquivos já foram processados.\nAdicione novos ou clique em Limpar.")
+            return
         out_dir = Path(out) if out else Path("__sem_pasta__")
         srcs = [items[i].path for i in pending] or [Path("a.mp4"), Path("b.jpg"), Path("c.mp4")]
         planned = plan_output_paths(srcs, out_dir, base)
@@ -657,7 +662,8 @@ class MainWindow(QMainWindow):
             self.overall_label.setText(f"Cancelado — {ok} concluído(s), {failed} com erro")
         else:
             title = "Processamento concluído" if not failed else "Concluído com erros"
-            self.overall_label.setText(f"Concluído — {ok} ok, {failed} com erro · {took}")
+            errs = f", {failed} com erro" if failed else ""
+            self.overall_label.setText(f"Concluído — {ok} arquivo(s) processado(s){errs} · {took}")
             self.overall_bar.setValue(self.overall_bar.maximum())
         self.eta_label.setText("")
         self.current_label.setText("Nenhum arquivo em processamento")
