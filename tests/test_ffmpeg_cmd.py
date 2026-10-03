@@ -1,6 +1,12 @@
 from pathlib import Path
 
-from xremover.ffmpeg_cmd import build_command, parse_progress_line
+from xremover.ffmpeg_cmd import build_command, parse_progress_line, parse_version
+
+
+def test_parse_version():
+    assert parse_version("ffmpeg version 9.0-full_build-www.gyan.dev Copyright (c)") == "9.0"
+    assert parse_version("ffmpeg version n7.1 Copyright") == "n7.1"
+    assert parse_version("garbage") == ""
 
 
 def _pairs(cmd):

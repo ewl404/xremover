@@ -95,6 +95,25 @@ def probe_duration(ffprobe: Optional[str], src: Path) -> Optional[float]:
         return None
 
 
+def parse_version(first_line: str) -> str:
+    """'ffmpeg version 9.0-full_build-www.gyan.dev Copyright…' → '9.0'."""
+    parts = first_line.split()
+    if len(parts) >= 3 and parts[1] == "version":
+        return parts[2].split("-")[0]
+    return ""
+
+
+def ffmpeg_version(ffmpeg: Optional[str]) -> str:
+    if not ffmpeg:
+        return ""
+    try:
+        out = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True,
+                             timeout=15, creationflags=NO_WINDOW)
+        return parse_version(out.stdout.splitlines()[0])
+    except (IndexError, OSError, subprocess.SubprocessError):
+        return ""
+
+
 def parse_progress_line(line: str) -> Optional[float]:
     """Converte 'out_time_us=…' (ou out_time_ms, também em µs) em segundos."""
     line = line.strip()

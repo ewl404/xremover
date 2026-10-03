@@ -1,0 +1,745 @@
+"""Janela principal do Xremover."""
+from __future__ import annotations
+
+import os
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable, Optional
+
+from PySide6.QtCore import QSettings, Qt, QThread, Slot
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
+    QSizePolicy, QStackedWidget, QTableView, QVBoxLayout, QWidget,
+)
+
+from .. import APP_NAME, APP_SHORT_NAME, APP_VERSION
+from ..media import IMAGE_EXTS, VIDEO_EXTS
+from ..naming import plan_output_paths, sanitize_base_name
+from ..worker import BatchWorker, Job
+from .file_model import CANCELLED, DONE, ERROR, PENDING, PROCESSING, FileTableModel, StatusDelegate
+from .notifier import Notifier
+from .resources import asset_path
+
+_NAT = re.compile(r"(\d+)")
+
+
+def natural_key(p: Path):
+    return [int(t) if t.isdigit() else t.lower() for t in _NAT.split(p.name)]
+
+
+def list_folder(folder: Path) -> list[Path]:
+    """Arquivos do nível superior da pasta, em ordem natural."""
+    try:
+        return sorted((p for p in folder.iterdir() if p.is_file()), key=natural_key)
+    except OSError:
+        return []
+
+
+def format_eta(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    if seconds < 60:
+        return f"~{seconds} s restantes"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"~{minutes} min restantes"
+    return f"~{minutes // 60} h {minutes % 60:02d} min restantes"
+
+
+def _card() -> QFrame:
+    f = QFrame()
+    f.setObjectName("card")
+    shadow = QGraphicsDropShadowEffect(f)
+    shadow.setBlurRadius(32)
+    shadow.setOffset(0, 8)
+    shadow.setColor(QColor(0, 0, 0, 110))
+    f.setGraphicsEffect(shadow)
+    return f
+
+
+def _label(text: str, name: str = "") -> QLabel:
+    lb = QLabel(text)
+    if name:
+        lb.setObjectName(name)
+    return lb
+
+
+class DropZone(QFrame):
+    def __init__(self, icon: QIcon):
+        super().__init__()
+        self.setObjectName("dropZone")
+        lay = QVBoxLayout(self)
+        lay.setAlignment(Qt.AlignCenter)
+        lay.setSpacing(10)
+        pic = QLabel()
+        pic.setPixmap(icon.pixmap(72, 72))
+        pic.setAlignment(Qt.AlignCenter)
+        title = _label("Arraste vídeos e imagens aqui", "dropTitle")
+        title.setAlignment(Qt.AlignCenter)
+        sub = _label("ou use os botões “Adicionar arquivos” e “Adicionar pasta”", "muted")
+        sub.setAlignment(Qt.AlignCenter)
+        exts = sorted(e.lstrip(".").upper() for e in VIDEO_EXTS | IMAGE_EXTS)
+        fmt = _label(" · ".join(exts), "muted")
+        fmt.setAlignment(Qt.AlignCenter)
+        fmt.setWordWrap(True)
+        fmt.setStyleSheet("font-size: 8pt;")
+        for w in (pic, title, sub, fmt):
+            lay.addWidget(w)
+
+    def set_active(self, active: bool) -> None:
+        self.setProperty("active", "true" if active else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, ffmpeg: Optional[str], ffprobe: Optional[str],
+                 ffmpeg_version: str = "", settings: Optional[QSettings] = None):
+        super().__init__()
+        self.ffmpeg, self.ffprobe = ffmpeg, ffprobe
+        self.settings = settings or QSettings("for404", "Xremover")
+        self.icon = QIcon(str(asset_path("icon.png")))
+        self.model = FileTableModel(self)
+
+        self._thread: Optional[QThread] = None
+        self._worker: Optional[BatchWorker] = None
+        self._jobs: dict[int, Job] = {}
+        self._total = 0
+        self._done = 0
+        self._current_pct = 0.0
+        self._start = 0.0
+        self._failures: list[tuple[Job, str]] = []
+        self._batch_out: Optional[Path] = None
+        self._pending_summary: Optional[tuple] = None
+        self._closing = False
+
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(self.icon)
+        self.resize(1200, 780)
+        self.setMinimumSize(1000, 660)
+        self.setAcceptDrops(True)
+
+        self._build_ui(ffmpeg_version)
+        self.notifier = Notifier(self, self.icon)
+        self._restore_settings()
+        self.model.rowsInserted.connect(self._on_list_changed)
+        self.model.rowsRemoved.connect(self._on_list_changed)
+        self.model.modelReset.connect(self._on_list_changed)
+        self._on_list_changed()
+
+    # ------------------------------------------------------------------ UI
+    def _build_ui(self, ffmpeg_version: str) -> None:
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(28, 22, 28, 24)
+        outer.setSpacing(18)
+
+        outer.addLayout(self._build_header(ffmpeg_version))
+
+        body = QHBoxLayout()
+        body.setSpacing(18)
+        body.addWidget(self._build_files_card(), 1)
+        body.addWidget(self._build_output_card())
+        outer.addLayout(body, 1)
+        outer.addWidget(self._build_footer())
+
+    def _build_header(self, ffmpeg_version: str) -> QHBoxLayout:
+        h = QHBoxLayout()
+        h.setSpacing(14)
+        logo = QLabel()
+        logo.setPixmap(self.icon.pixmap(52, 52))
+        h.addWidget(logo)
+
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addWidget(_label(APP_SHORT_NAME, "appTitle"))
+        badge = _label("@for404", "appBadge")
+        row.addWidget(badge, 0, Qt.AlignVCenter)
+        row.addStretch()
+        titles.addLayout(row)
+        titles.addWidget(_label("Remova metadados de vídeos e imagens em lote, com um clique.", "appSubtitle"))
+        h.addLayout(titles, 1)
+
+        if self.ffmpeg:
+            text = f"●  ffmpeg {ffmpeg_version} pronto" if ffmpeg_version else "●  ffmpeg pronto"
+            state = "ok"
+        else:
+            text, state = "●  ffmpeg não encontrado", "error"
+        self.ffmpeg_chip = _label(text, "chip")
+        self.ffmpeg_chip.setProperty("state", state)
+        self.ffmpeg_chip.setToolTip(self.ffmpeg or "Instale com: winget install Gyan.FFmpeg")
+        h.addWidget(self.ffmpeg_chip, 0, Qt.AlignVCenter)
+        ver = _label(f"v{APP_VERSION}", "muted")
+        h.addWidget(ver, 0, Qt.AlignVCenter)
+        return h
+
+    def _build_files_card(self) -> QFrame:
+        card = _card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(14)
+
+        top = QHBoxLayout()
+        top.addWidget(_label("Arquivos", "cardTitle"))
+        self.count_label = _label("", "muted")
+        top.addWidget(self.count_label)
+        top.addStretch()
+        self.add_files_btn = QPushButton("＋  Adicionar arquivos")
+        self.add_files_btn.setObjectName("addFilesButton")
+        self.add_folder_btn = QPushButton("📁  Adicionar pasta")
+        self.add_folder_btn.setObjectName("addFolderButton")
+        self.remove_btn = QPushButton("Remover")
+        self.remove_btn.setObjectName("ghost")
+        self.remove_btn.setToolTip("Remover selecionados (Delete)")
+        self.clear_btn = QPushButton("Limpar")
+        self.clear_btn.setObjectName("ghost")
+        for b in (self.add_files_btn, self.add_folder_btn, self.remove_btn, self.clear_btn):
+            b.setCursor(Qt.PointingHandCursor)
+            top.addWidget(b)
+        lay.addLayout(top)
+
+        self.import_info = _label("", "muted")
+        self.import_info.setStyleSheet("font-size: 9pt;")
+        self.import_info.hide()
+        lay.addWidget(self.import_info)
+
+        self.stack = QStackedWidget()
+        self.drop_zone = DropZone(self.icon)
+        self.table = QTableView()
+        self.table.setObjectName("fileTable")
+        self.table.setModel(self.model)
+        self.table.setItemDelegateForColumn(FileTableModel.COL_STATUS, StatusDelegate(self.table))
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideMiddle)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        hh = self.table.horizontalHeader()
+        hh.setHighlightSections(False)
+        hh.setSectionResizeMode(QHeaderView.Fixed)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        for col, w in ((0, 60), (2, 90), (3, 100), (4, 175)):
+            self.table.setColumnWidth(col, w)
+        self.stack.addWidget(self.drop_zone)
+        self.stack.addWidget(self.table)
+        lay.addWidget(self.stack, 1)
+
+        self.add_files_btn.clicked.connect(self.pick_files)
+        self.add_folder_btn.clicked.connect(self.pick_folder)
+        self.remove_btn.clicked.connect(self.remove_selected)
+        self.clear_btn.clicked.connect(self.clear_list)
+        QShortcut(QKeySequence.Delete, self.table, activated=self.remove_selected)
+        self.table.selectionModel().selectionChanged.connect(self._update_state)
+        return card
+
+    def _build_output_card(self) -> QFrame:
+        card = _card()
+        card.setFixedWidth(380)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 22)
+        lay.setSpacing(10)
+        lay.addWidget(_label("Saída", "cardTitle"))
+        lay.addSpacing(4)
+
+        lay.addWidget(_label("PASTA DE DESTINO", "fieldLabel"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.out_edit = QLineEdit()
+        self.out_edit.setObjectName("outputFolderInput")
+        self.out_edit.setReadOnly(True)
+        self.out_edit.setPlaceholderText("Nenhuma pasta escolhida")
+        self.out_btn = QPushButton("Escolher…")
+        self.out_btn.setObjectName("chooseFolderButton")
+        self.out_btn.setCursor(Qt.PointingHandCursor)
+        row.addWidget(self.out_edit, 1)
+        row.addWidget(self.out_btn)
+        lay.addLayout(row)
+        lay.addSpacing(8)
+
+        lay.addWidget(_label("NOME DOS ARQUIVOS", "fieldLabel"))
+        self.name_edit = QLineEdit()
+        self.name_edit.setObjectName("baseNameInput")
+        self.name_edit.setPlaceholderText("Ex.: VIDEO-TAL")
+        self.name_edit.setMaxLength(120)
+        lay.addWidget(self.name_edit)
+        self.name_hint = _label("", "hint")
+        self.name_hint.hide()
+        lay.addWidget(self.name_hint)
+
+        lay.addSpacing(6)
+        lay.addWidget(_label("PRÉ-VISUALIZAÇÃO", "fieldLabel"))
+        self.preview = _label("", "preview")
+        self.preview.setObjectName("preview")
+        self.preview.setWordWrap(True)
+        self.preview.setTextFormat(Qt.PlainText)
+        self.preview.setMinimumHeight(96)
+        self.preview.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        lay.addWidget(self.preview)
+
+        lay.addSpacing(6)
+        stats = QHBoxLayout()
+        stats.setSpacing(8)
+        self.stat_total = self._stat_box(stats, "Total")
+        self.stat_videos = self._stat_box(stats, "Vídeos")
+        self.stat_images = self._stat_box(stats, "Imagens")
+        lay.addLayout(stats)
+
+        lay.addStretch()
+        self.process_btn = QPushButton("Processar")
+        self.process_btn.setObjectName("primary")
+        self.process_btn.setCursor(Qt.PointingHandCursor)
+        self.cancel_btn = QPushButton("Cancelar")
+        self.cancel_btn.setObjectName("danger")
+        self.cancel_btn.setCursor(Qt.PointingHandCursor)
+        self.cancel_btn.hide()
+        lay.addWidget(self.process_btn)
+        lay.addWidget(self.cancel_btn)
+        self.ready_hint = _label("", "muted")
+        self.ready_hint.setAlignment(Qt.AlignCenter)
+        self.ready_hint.setWordWrap(True)
+        self.ready_hint.setStyleSheet("font-size: 9pt;")
+        lay.addWidget(self.ready_hint)
+
+        self.out_btn.clicked.connect(self.pick_output)
+        self.name_edit.textChanged.connect(self._update_state)
+        self.process_btn.clicked.connect(self.start_processing)
+        self.cancel_btn.clicked.connect(self.request_cancel)
+        return card
+
+    def _stat_box(self, layout: QHBoxLayout, label: str) -> QLabel:
+        box = QFrame()
+        box.setObjectName("statBox")
+        v = QVBoxLayout(box)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(0)
+        value = _label("0", "statValue")
+        v.addWidget(value)
+        v.addWidget(_label(label, "statLabel"))
+        layout.addWidget(box, 1)
+        return value
+
+    def _build_footer(self) -> QFrame:
+        card = _card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 16, 22, 18)
+        lay.setSpacing(8)
+
+        r1 = QHBoxLayout()
+        self.overall_label = _label("Pronto para começar", "cardTitle")
+        self.overall_label.setStyleSheet("font-size: 11pt;")
+        self.eta_label = _label("", "muted")
+        r1.addWidget(self.overall_label)
+        r1.addStretch()
+        r1.addWidget(self.eta_label)
+        lay.addLayout(r1)
+
+        self.overall_bar = QProgressBar()
+        self.overall_bar.setObjectName("overallProgress")
+        self.overall_bar.setRange(0, 100)
+        self.overall_bar.setValue(0)
+        self.overall_bar.setTextVisible(False)
+        self.overall_bar.setFixedHeight(10)
+        lay.addWidget(self.overall_bar)
+
+        r2 = QHBoxLayout()
+        self.current_label = _label("Nenhum arquivo em processamento", "muted")
+        self.current_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.current_pct = _label("", "muted")
+        r2.addWidget(self.current_label, 1)
+        r2.addWidget(self.current_pct)
+        lay.addLayout(r2)
+
+        self.current_bar = QProgressBar()
+        self.current_bar.setObjectName("thin")
+        self.current_bar.setRange(0, 1000)
+        self.current_bar.setValue(0)
+        self.current_bar.setTextVisible(False)
+        self.current_bar.setFixedHeight(6)
+        lay.addWidget(self.current_bar)
+        return card
+
+    # ------------------------------------------------------------- settings
+    def _restore_settings(self) -> None:
+        out = self.settings.value("output_dir", "", str)
+        if out:
+            self.out_edit.setText(out)
+        self.name_edit.setText(self.settings.value("base_name", "", str))
+
+    def _save_settings(self) -> None:
+        self.settings.setValue("output_dir", self.out_edit.text())
+        self.settings.setValue("base_name", self.name_edit.text())
+
+    # ---------------------------------------------------------------- input
+    @property
+    def running(self) -> bool:
+        return self._thread is not None
+
+    def add_paths(self, paths: Iterable[Path]) -> tuple[int, int]:
+        added, skipped = self.model.add_paths(paths)
+        if added or skipped:
+            parts = [f"{added} adicionado(s)"]
+            if skipped:
+                parts.append(f"{skipped} ignorado(s) — formato não suportado ou já na lista")
+            self.import_info.setText("  ·  ".join(parts))
+            self.import_info.show()
+        return added, skipped
+
+    def _expand(self, paths: Iterable[Path]) -> list[Path]:
+        out: list[Path] = []
+        for p in paths:
+            out.extend(list_folder(p) if p.is_dir() else [p])
+        return out
+
+    @Slot()
+    def pick_files(self) -> None:
+        exts = " ".join(f"*{e}" for e in sorted(VIDEO_EXTS | IMAGE_EXTS))
+        start = self.settings.value("last_input_dir", "", str)
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Adicionar vídeos e imagens", start,
+            f"Vídeos e imagens ({exts});;Todos os arquivos (*.*)",
+        )
+        if files:
+            self.settings.setValue("last_input_dir", str(Path(files[0]).parent))
+            self.add_paths(Path(f) for f in files)
+
+    @Slot()
+    def pick_folder(self) -> None:
+        start = self.settings.value("last_input_dir", "", str)
+        folder = QFileDialog.getExistingDirectory(self, "Adicionar todos os arquivos de uma pasta", start)
+        if folder:
+            self.settings.setValue("last_input_dir", folder)
+            self.add_paths(list_folder(Path(folder)))
+
+    @Slot()
+    def pick_output(self) -> None:
+        start = self.out_edit.text() or self.settings.value("last_input_dir", "", str)
+        folder = QFileDialog.getExistingDirectory(self, "Escolher pasta de saída", start)
+        if folder:
+            self.out_edit.setText(str(Path(folder)))
+            self._save_settings()
+            self._update_state()
+
+    @Slot()
+    def remove_selected(self) -> None:
+        if self.running:
+            return
+        rows = [i.row() for i in self.table.selectionModel().selectedRows()]
+        self.model.remove_rows(rows)
+
+    @Slot()
+    def clear_list(self) -> None:
+        if not self.running:
+            self.model.clear()
+            self.import_info.hide()
+
+    # ------------------------------------------------------------ drag/drop
+    def dragEnterEvent(self, e) -> None:
+        if e.mimeData().hasUrls() and not self.running:
+            e.acceptProposedAction()
+            self.drop_zone.set_active(True)
+
+    def dragLeaveEvent(self, e) -> None:
+        self.drop_zone.set_active(False)
+
+    def dropEvent(self, e) -> None:
+        self.drop_zone.set_active(False)
+        paths = [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
+        self.add_paths(self._expand(paths))
+        e.acceptProposedAction()
+
+    # ---------------------------------------------------------------- state
+    def _pending_rows(self) -> list[int]:
+        return [i for i, it in enumerate(self.model.items) if it.status != DONE]
+
+    @Slot()
+    def _on_list_changed(self, *args) -> None:
+        n = self.model.rowCount()
+        videos, images = self.model.count_by_kind()
+        self.stack.setCurrentWidget(self.table if n else self.drop_zone)
+        self.count_label.setText(f"· {n}" if n else "")
+        self.stat_total.setText(str(n))
+        self.stat_videos.setText(str(videos))
+        self.stat_images.setText(str(images))
+        self._update_state()
+
+    @Slot()
+    def _update_state(self, *args) -> None:
+        raw = self.name_edit.text()
+        base = sanitize_base_name(raw)
+        if raw.strip() and base != raw.strip():
+            self.name_hint.setText("Caracteres inválidos ( \\ / : * ? \" < > | ) serão removidos.")
+            self.name_hint.show()
+        else:
+            self.name_hint.hide()
+
+        pending = self._pending_rows()
+        out = self.out_edit.text()
+        self._update_preview(base, out, pending)
+
+        problems = []
+        if not self.ffmpeg:
+            problems.append("ffmpeg não encontrado — instale com: winget install Gyan.FFmpeg")
+        if not self.model.rowCount():
+            problems.append("Adicione vídeos ou imagens")
+        elif not pending:
+            problems.append("Todos os arquivos já foram processados")
+        if not out:
+            problems.append("Escolha a pasta de saída")
+        if not base:
+            problems.append("Digite o nome dos arquivos")
+
+        running = self.running
+        self.process_btn.setEnabled(not problems and not running)
+        self.process_btn.setText(f"Processar {len(pending)} arquivo(s)" if pending else "Processar")
+        if not running:
+            self.ready_hint.setText(problems[0] if problems else "Você será notificado quando terminar.")
+        for w in (self.add_files_btn, self.add_folder_btn, self.clear_btn, self.out_btn, self.name_edit):
+            w.setEnabled(not running)
+        has_sel = bool(self.table.selectionModel().selectedRows())
+        self.remove_btn.setEnabled(not running and has_sel)
+        self.clear_btn.setEnabled(not running and self.model.rowCount() > 0)
+
+    def _update_preview(self, base: str, out: str, pending: list[int]) -> None:
+        if not base:
+            self.preview.setText("Digite um nome para ver como os arquivos vão ficar.")
+            return
+        items = self.model.items
+        out_dir = Path(out) if out else Path("__sem_pasta__")
+        srcs = [items[i].path for i in pending] or [Path("a.mp4"), Path("b.jpg"), Path("c.mp4")]
+        planned = plan_output_paths(srcs, out_dir, base)
+        lines = [p.name for p in planned[:4]]
+        if len(planned) > 5:
+            lines.append("…")
+        if len(planned) > 4:
+            lines.append(planned[-1].name)
+        self.preview.setText("\n".join(lines))
+
+    # ----------------------------------------------------------- processing
+    @Slot()
+    def start_processing(self) -> None:
+        if self.running or not self.ffmpeg:
+            return
+        base = sanitize_base_name(self.name_edit.text())
+        out_dir = Path(self.out_edit.text())
+        rows = self._pending_rows()
+        if not base or not rows or not self.out_edit.text():
+            return
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, APP_NAME, f"Não foi possível usar a pasta de saída:\n{exc}")
+            return
+
+        self._save_settings()
+        items = self.model.items
+        dsts = plan_output_paths([items[r].path for r in rows], out_dir, base)
+        jobs = [Job(r, items[r].path, d, items[r].kind) for r, d in zip(rows, dsts)]
+        for job in jobs:
+            self.model.set_status(job.index, PENDING, progress=0.0, error="")
+
+        self._jobs = {j.index: j for j in jobs}
+        self._total = len(jobs)
+        self._done = 0
+        self._current_pct = 0.0
+        self._failures = []
+        self._batch_out = out_dir
+        self._start = time.monotonic()
+
+        self._thread = QThread(self)
+        self._worker = BatchWorker(jobs, self.ffmpeg, self.ffprobe)
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.file_started.connect(self._on_file_started)
+        self._worker.file_progress.connect(self._on_file_progress)
+        self._worker.file_finished.connect(self._on_file_finished)
+        self._worker.batch_finished.connect(self._on_batch_finished)
+        self._worker.batch_finished.connect(self._thread.quit)
+        self._thread.finished.connect(self._on_thread_finished)
+
+        self.process_btn.hide()
+        self.cancel_btn.setEnabled(True)
+        self.cancel_btn.setText("Cancelar")
+        self.cancel_btn.show()
+        self.ready_hint.setText("Pode minimizar — você será notificado ao terminar.")
+        self.overall_bar.setRange(0, self._total * 100)
+        self.overall_bar.setValue(0)
+        self._refresh_overall()
+        self._update_state()
+        self._thread.start()
+
+    @Slot()
+    def request_cancel(self) -> None:
+        if not self._worker:
+            return
+        answer = QMessageBox.question(
+            self, "Cancelar processamento",
+            "Deseja cancelar?\n\nOs arquivos já concluídos ficam salvos; o arquivo atual é descartado.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes and self._worker:
+            self._worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.cancel_btn.setText("Cancelando…")
+
+    @Slot(int)
+    def _on_file_started(self, row: int) -> None:
+        self._current_pct = 0.0
+        self.model.set_status(row, PROCESSING, progress=0.0)
+        self.table.scrollTo(self.model.index(row, 0), QAbstractItemView.PositionAtCenter)
+        job = self._jobs[row]
+        text = f"{job.src.name}  →  {job.dst.name}"
+        self.current_label.setText(self.current_label.fontMetrics().elidedText(
+            text, Qt.ElideMiddle, max(200, self.current_label.width())))
+        self.current_label.setToolTip(text)
+        self.current_bar.setValue(0)
+        self.current_pct.setText("0%")
+
+    @Slot(int, float)
+    def _on_file_progress(self, row: int, pct: float) -> None:
+        self._current_pct = pct
+        self.model.set_progress(row, pct)
+        self.current_bar.setValue(int(pct * 10))
+        self.current_pct.setText(f"{pct:.0f}%")
+        self._refresh_overall()
+
+    @Slot(int, bool, str)
+    def _on_file_finished(self, row: int, ok: bool, error: str) -> None:
+        job = self._jobs[row]
+        cancelled = not ok and error == "Cancelado"
+        if ok:
+            self.model.set_status(row, DONE, progress=100.0, output=job.dst, error="")
+        elif cancelled:
+            self.model.set_status(row, CANCELLED, progress=0.0)
+        else:
+            self.model.set_status(row, ERROR, error=error)
+            self._failures.append((job, error))
+        if not cancelled:
+            self._done += 1
+        self._current_pct = 0.0
+        self._refresh_overall()
+
+    def _refresh_overall(self) -> None:
+        units = self._done + self._current_pct / 100
+        self.overall_bar.setValue(int(units * 100))
+        self.overall_label.setText(f"Processando {min(self._done + 1, self._total)} de {self._total}")
+        self.notifier.set_tooltip(f"{APP_SHORT_NAME} — {self._done}/{self._total} concluídos")
+        elapsed = time.monotonic() - self._start
+        if units >= 0.05 and elapsed > 2:
+            self.eta_label.setText(format_eta(elapsed / units * (self._total - units)))
+        else:
+            self.eta_label.setText("Calculando tempo restante…")
+
+    @Slot(int, int, bool)
+    def _on_batch_finished(self, ok: int, failed: int, cancelled: bool) -> None:
+        elapsed = time.monotonic() - self._start
+        for row, job in self._jobs.items():
+            if self.model.items[row].status == PENDING and cancelled:
+                self.model.set_status(row, CANCELLED)
+
+        log_path = self._write_log() if self._failures else None
+        mins, secs = divmod(int(elapsed), 60)
+        took = f"{mins} min {secs:02d} s" if mins else f"{secs} s"
+
+        if cancelled:
+            title = "Processamento cancelado"
+            self.overall_label.setText(f"Cancelado — {ok} concluído(s), {failed} com erro")
+        else:
+            title = "Processamento concluído" if not failed else "Concluído com erros"
+            self.overall_label.setText(f"Concluído — {ok} ok, {failed} com erro · {took}")
+            self.overall_bar.setValue(self.overall_bar.maximum())
+        self.eta_label.setText("")
+        self.current_label.setText("Nenhum arquivo em processamento")
+        self.current_label.setToolTip("")
+        self.current_pct.setText("")
+        self.current_bar.setValue(0)
+        self.notifier.set_tooltip(APP_NAME)
+
+        body = f"{ok} arquivo(s) processado(s)"
+        if failed:
+            body += f", {failed} com erro"
+        body += f" em {took}."
+        self.notifier.notify(f"{APP_SHORT_NAME} — {title}", body, error=bool(failed))
+        self._pending_summary = (title, body, log_path)
+
+    @Slot()
+    def _on_thread_finished(self) -> None:
+        if self._worker:
+            self._worker.deleteLater()
+        if self._thread:
+            self._thread.deleteLater()
+        self._worker = None
+        self._thread = None
+        self.cancel_btn.hide()
+        self.process_btn.show()
+        self._update_state()
+        summary = self._pending_summary
+        self._pending_summary = None
+        if summary and not self._closing:
+            self._show_summary(*summary)
+
+    def _show_summary(self, title: str, body: str, log_path: Optional[Path]) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Warning if self._failures else QMessageBox.Information)
+        text = body
+        if self._failures:
+            names = "\n".join(f"• {j.src.name}" for j, _ in self._failures[:8])
+            more = f"\n… e mais {len(self._failures) - 8}" if len(self._failures) > 8 else ""
+            text += f"\n\nArquivos com erro:\n{names}{more}"
+            if log_path:
+                text += f"\n\nDetalhes salvos em:\n{log_path.name}"
+        box.setText(text)
+        open_btn = box.addButton("Abrir pasta", QMessageBox.AcceptRole)
+        box.addButton("Fechar", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is open_btn and self._batch_out:
+            try:
+                os.startfile(str(self._batch_out))  # type: ignore[attr-defined]
+            except OSError:
+                pass
+
+    def _write_log(self) -> Optional[Path]:
+        if not self._batch_out:
+            return None
+        path = self._batch_out / f"xremover-log-{datetime.now():%Y%m%d-%H%M%S}.txt"
+        lines = [f"{APP_NAME} — arquivos com erro ({len(self._failures)})", ""]
+        for job, err in self._failures:
+            lines += [f"ARQUIVO: {job.src}", f"SAÍDA:   {job.dst.name}", "ERRO:", err, "-" * 60]
+        try:
+            path.write_text("\n".join(lines), encoding="utf-8")
+            return path
+        except OSError:
+            return None
+
+    # ---------------------------------------------------------------- close
+    def closeEvent(self, e) -> None:
+        if self.running:
+            answer = QMessageBox.question(
+                self, APP_NAME,
+                "O processamento ainda está em andamento.\nDeseja cancelar e sair?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                e.ignore()
+                return
+            self._closing = True
+            if self._worker:
+                self._worker.cancel()
+            if self._thread:
+                self._thread.quit()
+                self._thread.wait(15_000)
+        self._save_settings()
+        self.notifier.hide()
+        e.accept()
