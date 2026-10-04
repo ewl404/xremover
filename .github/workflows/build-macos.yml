@@ -1,6 +1,7 @@
 # Gera o Xremover para macOS (.dmg) em Macs da nuvem do GitHub — não precisa ter um Mac.
 # Rodar: aba "Actions" > "Build macOS (DMG)" > "Run workflow".
-# Também roda sozinho ao criar uma tag v* (ex.: v1.0.0) e anexa os DMGs na Release.
+# Também roda sozinho a cada push no master que mude o app/IOS, e ao criar uma tag v*
+# (ex.: v1.0.0), anexando os DMGs na Release.
 # Detalhes em IOS/README.md.
 name: Build macOS (DMG)
 
@@ -8,6 +9,13 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [master]
+    paths:
+      - "xremover/**"
+      - "IOS/**"
+      - "tests/**"
+      - "requirements.txt"
+      - ".github/workflows/build-macos.yml"
 
 permissions:
   contents: write
