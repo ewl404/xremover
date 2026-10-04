@@ -55,6 +55,9 @@ def _wait(cond, timeout=120):
 
 
 def _ffmpeg_count() -> int:
+    if os.name != "nt":
+        out = subprocess.run(["pgrep", "-x", "ffmpeg"], capture_output=True, text=True).stdout
+        return len(out.split())
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ffmpeg.exe", "/NH"],
                          capture_output=True, text=True).stdout
     return out.lower().count("ffmpeg.exe")
@@ -175,12 +178,18 @@ def test_ffmpeg_runs_below_normal_without_console(long_videos, tools, tmp_path, 
             break
         time.sleep(0.05)
     time.sleep(0.5)
-    handle = int(seen["proc"]._handle)
-    priority = ctypes.windll.kernel32.GetPriorityClass(handle)
+    if os.name == "nt":
+        handle = int(seen["proc"]._handle)
+        priority = ctypes.windll.kernel32.GetPriorityClass(handle)
+    else:
+        priority = os.getpriority(os.PRIO_PROCESS, seen["proc"].pid)
     runner.cancel()
     th.join(15)
-    assert priority == 0x4000, hex(priority)  # BELOW_NORMAL_PRIORITY_CLASS
-    assert seen["flags"] & subprocess.CREATE_NO_WINDOW
+    if os.name == "nt":
+        assert priority == 0x4000, hex(priority)  # BELOW_NORMAL_PRIORITY_CLASS
+        assert seen["flags"] & subprocess.CREATE_NO_WINDOW
+    else:
+        assert priority >= 10, priority  # nice (macOS/Linux)
     assert not dst.exists() and not temp_path_for(dst).exists()
 
 

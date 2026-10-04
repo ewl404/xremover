@@ -1,0 +1,4 @@
+# Scripts precisam de LF; com CRLF o bash do Mac falha ("\r: command not found").
+*.sh    text eol=lf
+*.spec  text eol=lf
+*.plist text eol=lf

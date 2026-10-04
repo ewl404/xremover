@@ -1,0 +1,35 @@
+XREMOVER @for404 — macOS
+========================
+
+INSTALAR
+  Arraste o "Xremover" para a pasta "Applications" (Aplicativos).
+  O ffmpeg já vem embutido; não precisa instalar mais nada.
+
+PRIMEIRA VEZ QUE ABRIR
+  O app não é assinado por uma conta paga da Apple, então o macOS
+  mostra um aviso na primeira vez. É normal. Para liberar:
+
+  macOS 15 (Sequoia) ou mais novo:
+    1. Abra o Xremover. Vai aparecer um aviso -> clique em "OK"/"Concluído".
+    2. Abra Ajustes do Sistema > Privacidade e Segurança.
+    3. Role até o fim e clique em "Abrir Mesmo Assim" ao lado do Xremover.
+    4. Confirme com sua senha. Pronto, das próximas vezes abre direto.
+
+  macOS 13 / 14:
+    Clique com o botão direito (ou Control+clique) no Xremover
+    > "Abrir" > "Abrir".
+
+  Se aparecer "está danificado e não pode ser aberto":
+    Abra o Terminal e rode:
+      xattr -dr com.apple.quarantine /Applications/Xremover.app
+    Depois abra normalmente.
+
+PERMISSÕES
+  Ao escolher arquivos em Mesa, Documentos, Downloads ou discos
+  externos, o macOS pergunta se o Xremover pode acessar. Clique em
+  "Permitir".
+
+DICAS
+  - Dá para arrastar vídeos, imagens ou pastas para a janela ou
+    para o ícone do Xremover no Dock.
+  - Ao terminar, o ícone no Dock pula e aparece uma notificação.

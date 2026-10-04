@@ -14,19 +14,33 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _COMMON = ["-progress", "pipe:1", "-nostats", "-loglevel", "error"]
 
+IS_MAC = sys.platform == "darwin"
+# Comando sugerido ao usuário quando o ffmpeg não é encontrado.
+INSTALL_HINT = "brew install ffmpeg" if IS_MAC else "winget install Gyan.FFmpeg"
+# Apps abertos pelo Finder não herdam o PATH do terminal (Homebrew/MacPorts).
+_POSIX_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
+
 
 def find_tool(name: str) -> Optional[str]:
-    """Procura ffmpeg/ffprobe: ao lado do exe, no PATH e na instalação do winget."""
+    """Procura ffmpeg/ffprobe: ao lado do exe, no PATH e na instalação do winget/Homebrew."""
     exe = f"{name}.exe" if os.name == "nt" else name
     candidates: list[Path] = []
     if getattr(sys, "frozen", False):
         candidates.append(Path(sys.executable).parent / exe)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:  # .app do macOS: binários embutidos ficam em Contents/Frameworks
+            candidates.append(Path(meipass) / exe)
     for c in candidates:
         if c.is_file():
             return str(c)
     found = shutil.which(name)
     if found:
         return found
+    if os.name != "nt":
+        for d in _POSIX_DIRS:
+            p = Path(d) / name
+            if p.is_file() and os.access(p, os.X_OK):
+                return str(p)
     local = os.environ.get("LOCALAPPDATA")
     if local:
         link = Path(local) / "Microsoft" / "WinGet" / "Links" / exe

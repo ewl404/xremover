@@ -27,6 +27,9 @@ Se o número já existir na pasta, ele é pulado — **nada é sobrescrito**.
 - Windows 10/11 com ffmpeg no PATH (`winget install Gyan.FFmpeg`).
 - Para desenvolver: Python 3.11+.
 
+## macOS (MacBook)
+Versão `.dmg` para Mac (Apple Silicon e Intel, com ffmpeg embutido): veja [IOS/README.md](IOS/README.md).
+
 ## Desenvolvimento
 ```powershell
 python -m venv .venv

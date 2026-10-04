@@ -1,5 +1,8 @@
 """Tema escuro do Xremover (QSS)."""
 
+import re
+import sys
+
 BG = "#0b0d12"
 SURFACE = "#12151d"
 SURFACE_2 = "#181c27"
@@ -168,3 +171,19 @@ QMenu {{ background: {SURFACE_2}; border: 1px solid {BORDER}; padding: 6px; bord
 QMenu::item {{ padding: 6px 18px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {SURFACE_3}; }}
 """
+
+_PT = re.compile(r"(\d+(?:\.\d+)?)pt\b")
+
+
+def for_platform(qss: str, platform: str = sys.platform) -> str:
+    """Adapta o QSS ao macOS; no Windows devolve o texto sem alteração.
+
+    No macOS o Qt usa 72 dpi (1pt = 1px) e no Windows 96 dpi (1pt ≈ 1,33px):
+    converter pt→px mantém o mesmo tamanho visual. As fontes do Windows dão lugar
+    à fonte do sistema (San Francisco) e ao Menlo.
+    """
+    if platform != "darwin":
+        return qss
+    qss = qss.replace('font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;', "")
+    qss = qss.replace('"Cascadia Mono", "Consolas", monospace', '"Menlo", monospace')
+    return _PT.sub(lambda m: f"{round(float(m.group(1)) * 4 / 3)}px", qss)

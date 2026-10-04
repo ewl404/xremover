@@ -1,0 +1,59 @@
+# Gera o Xremover para macOS (.dmg) em Macs da nuvem do GitHub — não precisa ter um Mac.
+# Rodar: aba "Actions" > "Build macOS (DMG)" > "Run workflow".
+# Também roda sozinho ao criar uma tag v* (ex.: v1.0.0) e anexa os DMGs na Release.
+# Detalhes em IOS/README.md.
+name: Build macOS (DMG)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest     # Apple Silicon (M1, M2, M3, M4…)
+            arch: arm64
+          - runner: macos-15-intel   # MacBooks Intel (até 2020)
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.12"
+
+      - name: Gerar Xremover.app e DMG
+        env:
+          PYTHON: ${{ steps.py.outputs.python-path }}
+        run: bash IOS/build_mac.sh
+
+      - name: Enviar DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xremover-macOS-${{ matrix.arch }}
+          path: IOS/dist/*.dmg
+          if-no-files-found: error
+
+      - name: Testes no macOS
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          export PATH="$PWD/IOS/vendor/${{ matrix.arch }}:$PATH"
+          "IOS/.venv-${{ matrix.arch }}/bin/python" -m pytest -q
+
+      - name: Anexar na Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: IOS/dist/*.dmg

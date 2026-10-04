@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional
 
-from PySide6.QtCore import QSettings, Qt, QThread, Slot
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Slot
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
@@ -17,12 +18,14 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, APP_SHORT_NAME, APP_VERSION
+from ..ffmpeg_cmd import INSTALL_HINT
 from ..media import IMAGE_EXTS, VIDEO_EXTS
 from ..naming import plan_output_paths, sanitize_base_name
 from ..worker import BatchWorker, Job
 from .file_model import CANCELLED, DONE, ERROR, PENDING, PROCESSING, FileTableModel, StatusDelegate
 from .notifier import Notifier
 from .resources import asset_path
+from .style import for_platform
 
 _NAT = re.compile(r"(\d+)")
 
@@ -94,7 +97,7 @@ class DropZone(QFrame):
         fmt = _label(" · ".join(exts), "muted")
         fmt.setAlignment(Qt.AlignCenter)
         fmt.setWordWrap(True)
-        fmt.setStyleSheet("font-size: 8pt;")
+        fmt.setStyleSheet(for_platform("font-size: 8pt;"))
         for w in (pic, title, sub, fmt):
             lay.addWidget(w)
 
@@ -187,7 +190,7 @@ class MainWindow(QMainWindow):
             text, state = "●  ffmpeg não encontrado", "error"
         self.ffmpeg_chip = _label(text, "chip")
         self.ffmpeg_chip.setProperty("state", state)
-        self.ffmpeg_chip.setToolTip(self.ffmpeg or "Instale com: winget install Gyan.FFmpeg")
+        self.ffmpeg_chip.setToolTip(self.ffmpeg or f"Instale com: {INSTALL_HINT}")
         h.addWidget(self.ffmpeg_chip, 0, Qt.AlignVCenter)
         ver = _label(f"v{APP_VERSION}", "muted")
         h.addWidget(ver, 0, Qt.AlignVCenter)
@@ -219,7 +222,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(top)
 
         self.import_info = _label("", "muted")
-        self.import_info.setStyleSheet("font-size: 9pt;")
+        self.import_info.setStyleSheet(for_platform("font-size: 9pt;"))
         self.import_info.hide()
         lay.addWidget(self.import_info)
 
@@ -254,6 +257,8 @@ class MainWindow(QMainWindow):
         self.remove_btn.clicked.connect(self.remove_selected)
         self.clear_btn.clicked.connect(self.clear_list)
         QShortcut(QKeySequence.Delete, self.table, activated=self.remove_selected)
+        if sys.platform == "darwin":  # teclado do Mac não tem a tecla Delete
+            QShortcut(QKeySequence(Qt.Key_Backspace), self.table, activated=self.remove_selected)
         self.table.selectionModel().selectionChanged.connect(self._update_state)
         return card
 
@@ -322,7 +327,7 @@ class MainWindow(QMainWindow):
         self.ready_hint = _label("", "muted")
         self.ready_hint.setAlignment(Qt.AlignCenter)
         self.ready_hint.setWordWrap(True)
-        self.ready_hint.setStyleSheet("font-size: 9pt;")
+        self.ready_hint.setStyleSheet(for_platform("font-size: 9pt;"))
         lay.addWidget(self.ready_hint)
 
         self.out_btn.clicked.connect(self.pick_output)
@@ -351,7 +356,7 @@ class MainWindow(QMainWindow):
 
         r1 = QHBoxLayout()
         self.overall_label = _label("Pronto para começar", "cardTitle")
-        self.overall_label.setStyleSheet("font-size: 11pt;")
+        self.overall_label.setStyleSheet(for_platform("font-size: 11pt;"))
         self.eta_label = _label("", "muted")
         r1.addWidget(self.overall_label)
         r1.addStretch()
@@ -499,7 +504,7 @@ class MainWindow(QMainWindow):
 
         problems = []
         if not self.ffmpeg:
-            problems.append("ffmpeg não encontrado — instale com: winget install Gyan.FFmpeg")
+            problems.append(f"ffmpeg não encontrado — instale com: {INSTALL_HINT}")
         if not self.model.rowCount():
             problems.append("Adicione vídeos ou imagens")
         elif not pending:
@@ -718,10 +723,13 @@ class MainWindow(QMainWindow):
         box.addButton("Fechar", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is open_btn and self._batch_out:
-            try:
-                os.startfile(str(self._batch_out))  # type: ignore[attr-defined]
-            except OSError:
-                pass
+            if hasattr(os, "startfile"):
+                try:
+                    os.startfile(str(self._batch_out))  # type: ignore[attr-defined]
+                except OSError:
+                    pass
+            else:  # macOS/Linux: abre no Finder / gerenciador de arquivos
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._batch_out)))
 
     def _write_log(self) -> Optional[Path]:
         if not self._batch_out:

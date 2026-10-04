@@ -1,6 +1,7 @@
 """Execução do ffmpeg para um único arquivo (sem dependência de Qt)."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import threading
@@ -13,6 +14,8 @@ from .ffmpeg_cmd import NO_WINDOW, build_command, parse_progress_line, probe_dur
 
 # Prioridade abaixo do normal: o PC continua responsivo durante o processamento.
 BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+# Equivalente no macOS/Linux (nice 0 = normal, 19 = mínima).
+POSIX_NICENESS = 10
 _PROGRESS_KV = re.compile(r"^[a-z0-9_]+=\S*$")
 
 
@@ -31,6 +34,16 @@ def temp_path_for(dst: Path) -> Path:
 def _safe_unlink(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _lower_priority(pid: int) -> None:
+    """No Windows a prioridade já vem do creationflags; no macOS/Linux usa nice."""
+    if os.name == "nt" or not hasattr(os, "setpriority"):
+        return
+    try:
+        os.setpriority(os.PRIO_PROCESS, pid, POSIX_NICENESS)
     except OSError:
         pass
 
@@ -91,6 +104,7 @@ class FileRunner:
 
         with self._lock:
             self._proc = proc
+        _lower_priority(proc.pid)
         if self.cancelled:  # cancelado entre o início e o registro do processo
             proc.kill()
 
