@@ -16,6 +16,10 @@ class Job:
     src: Path
     dst: Path
     kind: str
+    mirror_media: bool = False
+    audio_noise: bool = False
+    speed: float = 1.0
+    quality: str = "maxima"
 
 
 class BatchWorker(QObject):
@@ -43,6 +47,10 @@ class BatchWorker(QObject):
             result = self._runner.run(
                 job.src, job.dst, job.kind,
                 lambda pct, i=job.index: self.file_progress.emit(i, pct),
+                mirror_media=job.mirror_media,
+                audio_noise=job.audio_noise,
+                speed=job.speed,
+                quality=job.quality,
             )
             if result.cancelled:
                 self.file_finished.emit(job.index, False, "Cancelado")

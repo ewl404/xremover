@@ -1,4 +1,4 @@
-# Xremover @for404 — versão macOS (MacBook)
+# Xremover @forever404.exe — versão macOS (MacBook)
 
 > [!NOTE]
 > "iOS" é o sistema do iPhone/iPad. MacBook roda **macOS** — esta pasta gera o app para Mac

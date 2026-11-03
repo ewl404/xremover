@@ -1,6 +1,7 @@
-# Xremover @for404
+# Xremover @forever404.exe
 
-Remove metadados de **vídeos e imagens** em lote usando o ffmpeg, com renomeação sequencial
+Remove metadados de **vídeos e imagens** em lote usando o ffmpeg, com espelhamento horizontal
+opcional para ambos, ruído leve opcional no áudio dos vídeos, renomeação sequencial
 e notificação do Windows ao terminar.
 
 ## Como usar
@@ -9,19 +10,38 @@ e notificação do Windows ao terminar.
    (também dá para soltar arquivos/pastas em cima do `Xremover.exe` ou de um atalho dele).
 3. **Escolher…** a pasta de destino.
 4. Digite o **nome dos arquivos** (ex.: `VIDEO-TAL`).
-5. **Processar** → pode minimizar; quando terminar aparece uma notificação.
+5. **Espelhar imagens e vídeos** troca esquerda e direita, inclusive textos na imagem ou no vídeo.
+   A opção começa marcada; desmarque para manter a orientação original. Sua escolha fica salva.
+6. **Adicionar ruído leve ao áudio** é opcional e começa desmarcado. Sua escolha fica salva.
+   **Velocidade do vídeo**: 1,00x é a velocidade normal; use 0,90x (10% mais lento) ou 1,10x
+   (10% mais rápido), ou qualquer valor de 0,50x a 2,00x. O tom da voz é mantido. Só afeta vídeos.
+   **Modo de codificação**: Máxima qualidade, Equilibrado (~35% mais rápido) ou Rápido (~75% mais rápido),
+   com qualidade visual quase idêntica. Escolhas ficam salvas.
+7. **Processar** → pode minimizar; quando terminar aparece uma notificação.
 
 Saída: `VIDEO-TAL 1.mp4`, `VIDEO-TAL 2.jpg`, `VIDEO-TAL 3.mp4`… (imagens e vídeos na mesma sequência).
 Se o número já existir na pasta, ele é pulado — **nada é sobrescrito**.
 
 ## O que é feito
-- **Vídeos** → `.mp4`, reencodados com o mesmo comando de antes:
-  `-map_metadata -1 -map_chapters -1 -map 0:v:0 -map 0:a? libx264 medium CRF 18, AAC 192k, +faststart`
+- **Vídeos** → `.mp4`, reencodados com:
+  `-map_metadata -1 -map_chapters -1 -map 0:v:0 -map 0:a? libx264 (medium CRF 18 / faster CRF 18 / veryfast CRF 19), AAC 192k, +faststart`
+  (+ remoção das mensagens SEI do H.264, onde o x264 grava a versão e as opções usadas).
   (+ dimensões pares, `yuv420p` e flags `bitexact`, que removem a tag "encoder").
+  Com **Espelhar imagens e vídeos** marcado, o filtro `hflip` é aplicado na mesma conversão.
+  O áudio é mantido (reencodado em AAC), e os arquivos originais são preservados.
 - **Imagens** (JPG, PNG, WEBP, BMP, TIFF) → mesmo formato, sem EXIF/GPS/comentários.
+  O espelhamento horizontal também é aplicado às imagens quando a opção está marcada.
+- **Ruído leve no áudio** → ruído branco com pico de −70 dBFS, aplicado às faixas de áudio
+  existentes, preservando seus canais e duração. Há uma redução de aproximadamente 0,003 dB
+  no sinal original para dar margem à soma. Vídeos sem áudio continuam sem áudio.
+  O ruído pode ser percebido no silêncio ou com volume alto e pode ser atenuado pela compressão.
+  A opção não garante imperceptibilidade nem que plataformas reconheçam o conteúdo como original.
 - Um arquivo por vez, ffmpeg em prioridade baixa (o PC continua leve).
 - Arquivos com erro não param o lote; um `xremover-log-*.txt` é salvo na pasta de saída.
   Clicar em **Processar** de novo tenta apenas os que falharam.
+
+O hash depende do conteúdo do arquivo gerado. Alterar o vídeo pode mudar seu hash,
+mas repetir a mesma entrada e as mesmas opções não garante um hash diferente a cada execução.
 
 ## Requisitos
 - Windows 10/11 com ffmpeg no PATH (`winget install Gyan.FFmpeg`).

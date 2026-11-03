@@ -88,7 +88,7 @@ app = BUNDLE(
         "LSApplicationCategoryType": "public.app-category.video",
         "NSHighResolutionCapable": True,
         "NSRequiresAquaSystemAppearance": False,
-        "NSHumanReadableCopyright": "© for404",
+        "NSHumanReadableCopyright": "© forever404.exe",
         # Permite soltar vídeos/imagens/pastas no ícone do Dock e usar "Abrir com".
         # "Alternate" = nunca vira o app padrão desses arquivos.
         "CFBundleDocumentTypes": [

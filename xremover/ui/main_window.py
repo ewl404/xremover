@@ -12,13 +12,13 @@ from typing import Iterable, Optional
 from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QSizePolicy, QStackedWidget, QTableView, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
+    QHeaderView, QLabel, QLayout, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 
 from .. import APP_NAME, APP_SHORT_NAME, APP_VERSION
-from ..ffmpeg_cmd import INSTALL_HINT
+from ..ffmpeg_cmd import DEFAULT_QUALITY, INSTALL_HINT, SPEED_MAX, SPEED_MIN, normalize_speed
 from ..media import IMAGE_EXTS, VIDEO_EXTS
 from ..naming import plan_output_paths, sanitize_base_name
 from ..worker import BatchWorker, Job
@@ -176,7 +176,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addWidget(_label(APP_SHORT_NAME, "appTitle"))
-        badge = _label("@for404", "appBadge")
+        badge = _label("@forever404.exe", "appBadge")
         row.addWidget(badge, 0, Qt.AlignVCenter)
         row.addStretch()
         titles.addLayout(row)
@@ -265,10 +265,28 @@ class MainWindow(QMainWindow):
     def _build_output_card(self) -> QFrame:
         card = _card()
         card.setFixedWidth(380)
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(22, 18, 22, 22)
-        lay.setSpacing(10)
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(22, 18, 22, 22)
+        card_lay.setSpacing(10)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.viewport().setAutoFillBackground(False)
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 4, 0)
+        lay.setSpacing(6)
+        lay.setSizeConstraint(QLayout.SetMinimumSize)
+        scroll.setWidget(content)
+        content.setAutoFillBackground(False)
+        card_lay.addWidget(scroll, 1)
         lay.addWidget(_label("Saída", "cardTitle"))
+        metadata_hint = _label("Metadados removidos de imagens e vídeos.", "muted")
+        metadata_hint.setWordWrap(True)
+        metadata_hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        lay.addWidget(metadata_hint)
         lay.addSpacing(4)
 
         lay.addWidget(_label("PASTA DE DESTINO", "fieldLabel"))
@@ -297,12 +315,77 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.name_hint)
 
         lay.addSpacing(6)
+        self.mirror_check = QCheckBox("Espelhar imagens e vídeos")
+        self.mirror_check.setObjectName("mirrorMediaCheckBox")
+        self.mirror_check.setCursor(Qt.PointingHandCursor)
+        self.mirror_check.setToolTip("Espelhamento horizontal: troca esquerda e direita de imagens e vídeos.")
+        lay.addWidget(self.mirror_check)
+        mirror_hint = _label("Troca esquerda e direita, inclusive textos.", "muted")
+        mirror_hint.setWordWrap(True)
+        mirror_hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        lay.addWidget(mirror_hint)
+
+        lay.addSpacing(6)
+        self.noise_check = QCheckBox("Adicionar ruído leve ao áudio")
+        self.noise_check.setObjectName("audioNoiseCheckBox")
+        self.noise_check.setCursor(Qt.PointingHandCursor)
+        self.noise_check.setToolTip("Aplica ruído em volume muito baixo às faixas de áudio dos vídeos.")
+        lay.addWidget(self.noise_check)
+        noise_hint = _label("Pode ser perceptível em trechos silenciosos.", "muted")
+        noise_hint.setWordWrap(True)
+        noise_hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        lay.addWidget(noise_hint)
+
+        lay.addSpacing(8)
+        lay.addWidget(_label("VELOCIDADE DO VÍDEO", "fieldLabel"))
+        speed_row = QHBoxLayout()
+        speed_row.setSpacing(6)
+        self.speed_spin = QDoubleSpinBox()
+        self.speed_spin.setObjectName("speedSpinBox")
+        self.speed_spin.setRange(SPEED_MIN, SPEED_MAX)
+        self.speed_spin.setSingleStep(0.05)
+        self.speed_spin.setDecimals(2)
+        self.speed_spin.setSuffix("x")
+        self.speed_spin.setValue(1.0)
+        self.speed_spin.setToolTip("1,00x = normal · 1,10x = 10% mais rápido · 0,90x = 10% mais lento.\n"
+                                   "O tom da voz é mantido.")
+        self.speed_spin.setMinimumWidth(96)
+        speed_row.addWidget(self.speed_spin, 1)
+        self.speed_buttons = []
+        for value in (0.9, 1.0, 1.1):
+            b = QPushButton(f"{value:.1f}x".replace(".", ","))
+            b.setObjectName("speedPreset")
+            b.setFixedWidth(54)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, v=value: self.speed_spin.setValue(v))
+            speed_row.addWidget(b)
+            self.speed_buttons.append(b)
+        lay.addLayout(speed_row)
+        self.speed_hint = _label("", "muted")
+        self.speed_hint.setWordWrap(True)
+        self.speed_hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        lay.addWidget(self.speed_hint)
+
+        lay.addSpacing(8)
+        lay.addWidget(_label("MODO DE CODIFICAÇÃO", "fieldLabel"))
+        self.quality_combo = QComboBox()
+        self.quality_combo.setObjectName("qualityCombo")
+        self.quality_combo.setCursor(Qt.PointingHandCursor)
+        for key, text in (("maxima", "Máxima qualidade (mais lento)"),
+                          ("equilibrada", "Equilibrado · ~35% mais rápido"),
+                          ("rapida", "Rápido · ~75% mais rápido")):
+            self.quality_combo.addItem(text, key)
+        self.quality_combo.setToolTip("Os modos mais rápidos mantêm qualidade visual quase idêntica\n"
+                                      "(testado: 99,8% / 99,8% / 99,7% de similaridade).")
+        lay.addWidget(self.quality_combo)
+
+        lay.addSpacing(6)
         lay.addWidget(_label("PRÉ-VISUALIZAÇÃO", "fieldLabel"))
         self.preview = _label("", "preview")
         self.preview.setObjectName("preview")
         self.preview.setWordWrap(True)
         self.preview.setTextFormat(Qt.PlainText)
-        self.preview.setMinimumHeight(128)
+        self.preview.setMinimumHeight(96)
         self.preview.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         lay.addWidget(self.preview)
 
@@ -322,16 +405,17 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
         self.cancel_btn.hide()
-        lay.addWidget(self.process_btn)
-        lay.addWidget(self.cancel_btn)
+        card_lay.addWidget(self.process_btn)
+        card_lay.addWidget(self.cancel_btn)
         self.ready_hint = _label("", "muted")
         self.ready_hint.setAlignment(Qt.AlignCenter)
         self.ready_hint.setWordWrap(True)
         self.ready_hint.setStyleSheet(for_platform("font-size: 9pt;"))
-        lay.addWidget(self.ready_hint)
+        card_lay.addWidget(self.ready_hint)
 
         self.out_btn.clicked.connect(self.pick_output)
         self.name_edit.textChanged.connect(self._update_state)
+        self.speed_spin.valueChanged.connect(self._update_speed_hint)
         self.process_btn.clicked.connect(self.start_processing)
         self.cancel_btn.clicked.connect(self.request_cancel)
         return card
@@ -395,10 +479,33 @@ class MainWindow(QMainWindow):
             self.out_edit.setText(out)
             self.out_edit.setToolTip(out)
         self.name_edit.setText(self.settings.value("base_name", "", str))
+        previous_mirror = self.settings.value("mirror_video", True, bool)
+        self.mirror_check.setChecked(self.settings.value("mirror_media", previous_mirror, bool))
+        self.noise_check.setChecked(self.settings.value("audio_noise", False, bool))
+        self.speed_spin.setValue(normalize_speed(self.settings.value("speed", 1.0, float)))
+        quality = self.settings.value("quality", "equilibrada", str)
+        idx = self.quality_combo.findData(quality)
+        self.quality_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._update_speed_hint()
 
     def _save_settings(self) -> None:
         self.settings.setValue("output_dir", self.out_edit.text())
         self.settings.setValue("base_name", self.name_edit.text())
+        self.settings.setValue("mirror_media", self.mirror_check.isChecked())
+        self.settings.setValue("audio_noise", self.noise_check.isChecked())
+        self.settings.setValue("speed", self.speed_spin.value())
+        self.settings.setValue("quality", self.quality_combo.currentData())
+
+    @Slot()
+    def _update_speed_hint(self, *args) -> None:
+        speed = normalize_speed(self.speed_spin.value())
+        if speed == 1.0:
+            text = "Normal — duração original."
+        else:
+            pct = abs(speed - 1) * 100
+            word = "mais rápido" if speed > 1 else "mais lento"
+            text = f"{pct:.0f}% {word} · 60 s viram {60 / speed:.1f} s. Só afeta vídeos."
+        self.speed_hint.setText(text.replace(".", ",", 1) if speed != 1.0 else text)
 
     # ---------------------------------------------------------------- input
     @property
@@ -519,7 +626,9 @@ class MainWindow(QMainWindow):
         self.process_btn.setText(f"Processar {len(pending)} arquivo(s)" if pending else "Processar")
         if not running:
             self.ready_hint.setText(problems[0] if problems else "Você será notificado quando terminar.")
-        for w in (self.add_files_btn, self.add_folder_btn, self.clear_btn, self.out_btn, self.name_edit):
+        for w in (self.add_files_btn, self.add_folder_btn, self.clear_btn, self.out_btn,
+                  self.name_edit, self.mirror_check, self.noise_check,
+                  self.speed_spin, self.quality_combo, *self.speed_buttons):
             w.setEnabled(not running)
         has_sel = bool(self.table.selectionModel().selectedRows())
         self.remove_btn.setEnabled(not running and has_sel)
@@ -562,7 +671,12 @@ class MainWindow(QMainWindow):
         self._save_settings()
         items = self.model.items
         dsts = plan_output_paths([items[r].path for r in rows], out_dir, base)
-        jobs = [Job(r, items[r].path, d, items[r].kind) for r, d in zip(rows, dsts)]
+        jobs = [Job(r, items[r].path, d, items[r].kind,
+                    mirror_media=self.mirror_check.isChecked(),
+                    audio_noise=self.noise_check.isChecked(),
+                    speed=normalize_speed(self.speed_spin.value()),
+                    quality=self.quality_combo.currentData() or DEFAULT_QUALITY)
+                for r, d in zip(rows, dsts)]
         for job in jobs:
             self.model.set_status(job.index, PENDING, progress=0.0, error="")
 

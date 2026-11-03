@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import ffprobe_info
+from tests.conftest import ffprobe_info, flip_rgb, rgb_frame
 from xremover.media import classify
 from xremover.naming import plan_output_paths
 from xremover.runner import FileRunner, temp_path_for
@@ -170,7 +170,8 @@ def processed(matrix, tools, tmp_path_factory):
     results = {}
     for c, src, dst in zip(CASES, srcs, dsts):
         prog = []
-        results[c.name] = (runner.run(src, dst, classify(src), prog.append), dst, prog)
+        results[c.name] = (runner.run(src, dst, classify(src), prog.append,
+                                     mirror_media=True, audio_noise=True), dst, prog)
     return out, results
 
 
@@ -183,7 +184,7 @@ def test_matrix_inputs_really_have_metadata(matrix, tools):
 
 
 @pytest.mark.parametrize("case", [c for c in CASES if c.expect_ok], ids=lambda c: c.name)
-def test_output_clean_and_valid(case, processed, tools):
+def test_output_clean_and_valid(case, processed, tools, matrix):
     _, results = processed
     result, dst, prog = results[case.name]
     assert result.ok, f"{case.name}: {result.error}"
@@ -235,6 +236,13 @@ def test_output_clean_and_valid(case, processed, tools):
     else:
         assert dst.suffix == case.name[case.name.rfind("."):].lower()
         assert b"Exif" not in raw and b"tEXt" not in raw
+        before = rgb_frame(tools[0], matrix[case.name])
+        after = rgb_frame(tools[0], dst)
+        expected = flip_rgb(before, v["width"])
+        assert len(after) == len(expected)
+        error = sum(abs(a - b) for a, b in zip(after, expected)) / len(after)
+        wrong_error = sum(abs(a - b) for a, b in zip(after, before)) / len(after)
+        assert error < 8 and error < wrong_error / 4, (case.name, error, wrong_error)
 
 
 @pytest.mark.parametrize("case", [c for c in CASES if not c.expect_ok], ids=lambda c: c.name)

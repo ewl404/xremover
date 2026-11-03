@@ -1,4 +1,6 @@
+import hashlib
 import os
+import subprocess
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -6,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QSettings
 
-from tests.conftest import ffprobe_info
+from tests.conftest import audio_samples, ffprobe_info, flip_rgb, rgb_frame
 from xremover.app import create_app
 from xremover.ui.file_model import DONE, ERROR
 from xremover.ui.main_window import MainWindow
@@ -37,9 +39,11 @@ def _wait(cond, timeout=60):
 
 
 def test_initial_state(window):
-    assert window.windowTitle() == "Xremover @for404"
+    assert window.windowTitle() == "Xremover @forever404.exe"
     assert not window.process_btn.isEnabled()
     assert window.stack.currentWidget() is window.drop_zone
+    assert window.mirror_check.isChecked()
+    assert not window.noise_check.isChecked()
 
 
 def test_add_and_preview(window, tmp_path, sample_video, sample_jpg):
@@ -75,3 +79,70 @@ def test_full_batch_through_ui(window, tmp_path, sample_video, sample_jpg, tools
     # Reprocessar só tenta o que falhou e não sobrescreve nada
     assert window.process_btn.isEnabled()
     assert window.preview.text().splitlines() == ["VIDEO-TAL 2.mp4"]
+
+
+@pytest.mark.parametrize("mirror", [True, False])
+@pytest.mark.parametrize("rotated", [False, True], ids=["landscape", "phone_rotation"])
+def test_mirror_option_changes_images_and_videos(window, tmp_path, sample_video, sample_png,
+                                               tools, mirror, rotated):
+    src = sample_video
+    if rotated:
+        src = tmp_path / "celular.mov"
+        subprocess.run(
+            [tools[0], "-v", "error", "-display_rotation", "90", "-i", str(sample_video),
+             "-c", "copy", str(src)], check=True,
+        )
+    original_hash = hashlib.sha256(src.read_bytes()).digest()
+    out = tmp_path / "out"
+    window.add_paths([src, sample_png])
+    window.out_edit.setText(str(out))
+    window.name_edit.setText("TESTE")
+    window.mirror_check.setChecked(mirror)
+    window.start_processing()
+    assert not window.mirror_check.isEnabled()
+    assert _wait(lambda: not window.running)
+    assert window.mirror_check.isEnabled()
+    assert [item.status for item in window.model.items] == [DONE, DONE]
+
+    dst = out / "TESTE 1.mp4"
+    info = ffprobe_info(tools[1], dst)
+    assert "SECRET" not in str(info)
+    assert any(s["codec_type"] == "audio" and s["codec_name"] == "aac" for s in info["streams"])
+    video = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (video["width"], video["height"]) == ((240, 320) if rotated else (320, 240))
+    assert abs(float(info["format"]["duration"]) - 2.0) < 0.15
+
+    before = rgb_frame(tools[0], src, video=True)
+    after = rgb_frame(tools[0], dst)
+    stride = video["width"] * 3
+    assert len(before) == len(after) == stride * video["height"]
+    flipped = flip_rgb(before, video["width"])
+    expected, opposite = (flipped, before) if mirror else (before, flipped)
+    # Compare decoded pixels, allowing the small loss from H.264 compression.
+    error = sum(abs(a - b) for a, b in zip(after, expected)) / len(after)
+    wrong_error = sum(abs(a - b) for a, b in zip(after, opposite)) / len(after)
+    assert error < 8 and error < wrong_error / 4, (error, wrong_error)
+    assert hashlib.sha256(dst.read_bytes()).digest() != original_hash
+    assert hashlib.sha256(src.read_bytes()).digest() == original_hash
+
+    image_dst = out / "TESTE 2.png"
+    original_pixels = rgb_frame(tools[0], sample_png)
+    expected_pixels = flip_rgb(original_pixels, 320) if mirror else original_pixels
+    assert rgb_frame(tools[0], image_dst) == expected_pixels
+    assert b"SECRET" not in image_dst.read_bytes()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_audio_noise_option_through_ui(window, tmp_path, tools, audio_test_video, enabled):
+    window.add_paths([audio_test_video])
+    window.out_edit.setText(str(tmp_path / "out"))
+    window.name_edit.setText("AUDIO")
+    window.noise_check.setChecked(enabled)
+    window.start_processing()
+    assert not window.noise_check.isEnabled()
+    assert _wait(lambda: not window.running)
+    assert window.noise_check.isEnabled()
+    assert window.model.items[0].status == DONE
+    left = audio_samples(tools[0], tmp_path / "out" / "AUDIO 1.mp4")[::2]
+    rms = (sum(v * v for v in left) / len(left)) ** 0.5
+    assert 0.00001 < rms < 0.001 if enabled else rms < 0.000001

@@ -10,8 +10,9 @@ SURFACE_3 = "#202536"
 BORDER = "#252a3a"
 TEXT = "#e9ebf3"
 MUTED = "#8b91a8"
-ACCENT_A = "#7c5cff"
-ACCENT_B = "#00c8ff"
+ACCENT_A = "#7b3cff"
+ACCENT_B = "#ff3d9a"
+ACCENT_C = "#ff9a1f"
 SUCCESS = "#2ee6a0"
 ERROR = "#ff5c7a"
 WARNING = "#ffb547"
@@ -36,8 +37,8 @@ QToolTip {{
 #appTitle {{ font-size: 20pt; font-weight: 700; letter-spacing: 0.5px; }}
 #appBadge {{
     color: {ACCENT_B}; font-weight: 600; font-size: 9pt;
-    background: rgba(0, 200, 255, 0.10);
-    border: 1px solid rgba(0, 200, 255, 0.35);
+    background: rgba(255, 61, 154, 0.10);
+    border: 1px solid rgba(255, 61, 154, 0.35);
     border-radius: 10px; padding: 2px 10px;
 }}
 #appSubtitle {{ color: {MUTED}; font-size: 10pt; }}
@@ -84,6 +85,21 @@ QLineEdit:focus {{ border-color: {ACCENT_A}; background: #1a1e2b; }}
 QLineEdit:read-only {{ color: #c9cde0; }}
 QLineEdit:disabled {{ color: {MUTED}; }}
 
+/* ---------- Velocidade / modo ---------- */
+QDoubleSpinBox, QComboBox {{
+    background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 10px;
+    padding: 8px 12px; font-weight: 600;
+}}
+QDoubleSpinBox:hover, QComboBox:hover {{ border-color: #343b52; }}
+QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {ACCENT_A}; }}
+QDoubleSpinBox:disabled, QComboBox:disabled {{ color: {MUTED}; }}
+QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox QAbstractItemView {{
+    background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px;
+    selection-background-color: rgba(123, 60, 255, 0.35); padding: 4px;
+}}
+QPushButton#speedPreset {{ padding: 8px 4px; }}
+
 /* ---------- Buttons ---------- */
 QPushButton {{
     background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 10px;
@@ -96,13 +112,14 @@ QPushButton:disabled {{ color: #5a6078; background: #141822; border-color: #1d21
 QPushButton#primary {{
     border: none; border-radius: 12px; padding: 14px 18px;
     font-size: 12pt; font-weight: 700; color: white;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACCENT_A}, stop:1 {ACCENT_B});
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {ACCENT_A}, stop:0.55 {ACCENT_B}, stop:1 {ACCENT_C});
 }}
 QPushButton#primary:hover {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8f74ff, stop:1 #33d4ff);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #9058ff, stop:0.55 #ff5aab, stop:1 #ffad45);
 }}
 QPushButton#primary:pressed {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6a4cf0, stop:1 #00a8e0);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6526e6, stop:0.55 #e62f86, stop:1 #e88710);
 }}
 QPushButton#primary:disabled {{ background: #1f2333; color: #5a6078; }}
 
@@ -121,12 +138,12 @@ QPushButton#ghost:disabled {{ color: #444a5e; background: transparent; border-co
 QTableView {{
     background: transparent; border: none;
     gridline-color: transparent;
-    selection-background-color: rgba(124, 92, 255, 0.22);
+    selection-background-color: rgba(123, 60, 255, 0.22);
     selection-color: {TEXT};
     alternate-background-color: rgba(255, 255, 255, 0.015);
 }}
 QTableView::item {{ padding: 0 8px; border-bottom: 1px solid #1a1e2a; }}
-QTableView::item:selected {{ background: rgba(124, 92, 255, 0.22); }}
+QTableView::item:selected {{ background: rgba(123, 60, 255, 0.22); }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{
     background: transparent; color: {MUTED}; border: none;
@@ -151,17 +168,18 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{
     border-radius: 5px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACCENT_A}, stop:1 {ACCENT_B});
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {ACCENT_A}, stop:0.55 {ACCENT_B}, stop:1 {ACCENT_C});
 }}
 QProgressBar#thin {{ height: 6px; border-radius: 3px; }}
-QProgressBar#thin::chunk {{ border-radius: 3px; background: #4b8dff; }}
+QProgressBar#thin::chunk {{ border-radius: 3px; background: {ACCENT_B}; }}
 
 /* ---------- Drop zone ---------- */
 #dropZone {{
     border: 2px dashed #2b3147; border-radius: 14px; background: rgba(255, 255, 255, 0.012);
 }}
 #dropZone[active="true"] {{
-    border-color: {ACCENT_B}; background: rgba(0, 200, 255, 0.06);
+    border-color: {ACCENT_B}; background: rgba(255, 61, 154, 0.06);
 }}
 #dropTitle {{ font-size: 13pt; font-weight: 700; }}
 

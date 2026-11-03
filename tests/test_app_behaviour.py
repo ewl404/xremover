@@ -4,6 +4,7 @@ import os
 import subprocess
 import threading
 import time
+import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -232,14 +233,29 @@ def test_notification_warns_on_errors(make_window, tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- persistência/validação
-def test_settings_persist_between_sessions(make_window, tmp_path, sample_jpg):
+@pytest.mark.parametrize("mirror", [True, False])
+@pytest.mark.parametrize("noise", [True, False])
+def test_settings_persist_between_sessions(make_window, tmp_path, sample_jpg, mirror, noise):
     w = make_window()
     w.out_edit.setText(str(tmp_path / "destino"))
     w.name_edit.setText("MEU-NOME")
+    w.mirror_check.setChecked(mirror)
+    w.noise_check.setChecked(noise)
     w._save_settings()
     w2 = make_window()
     assert w2.out_edit.text() == str(tmp_path / "destino")
     assert w2.name_edit.text() == "MEU-NOME"
+    assert w2.mirror_check.isChecked() is mirror
+    assert w2.noise_check.isChecked() is noise
+
+
+@pytest.mark.parametrize("mirror", [True, False])
+def test_previous_mirror_preference_is_migrated(make_window, settings_path, mirror):
+    previous = QSettings(settings_path, QSettings.IniFormat)
+    previous.setValue("mirror_video", mirror)
+    previous.sync()
+    w = make_window()
+    assert w.mirror_check.isChecked() is mirror
 
 
 def test_validation_messages(make_window, sample_jpg, tmp_path):
@@ -326,7 +342,10 @@ def test_remove_alternating_rows_fast_and_correct(make_window, tmp_path):
 def test_model_dedup_and_remove(tmp_path, sample_jpg):
     create_app([])
     m = FileTableModel()
-    assert m.add_paths([sample_jpg, Path(str(sample_jpg).upper()), tmp_path / "nao_existe.mp4"]) == (1, 2)
+    if sys.platform == "win32":  # no Windows o mesmo arquivo com outra caixa é duplicata
+        assert m.add_paths([sample_jpg, Path(str(sample_jpg).upper()), tmp_path / "nao_existe.mp4"]) == (1, 2)
+    else:
+        assert m.add_paths([sample_jpg, sample_jpg, tmp_path / "nao_existe.mp4"]) == (1, 2)
     m.remove_rows([0])
     assert m.rowCount() == 0
     assert m.add_paths([sample_jpg]) == (1, 0), "após remover, deve poder adicionar de novo"

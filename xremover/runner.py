@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from .ffmpeg_cmd import NO_WINDOW, build_command, parse_progress_line, probe_duration
+from .ffmpeg_cmd import (DEFAULT_QUALITY, NO_WINDOW, build_command, normalize_speed,
+                         parse_progress_line, probe_duration)
 
 # Prioridade abaixo do normal: o PC continua responsivo durante o processamento.
 BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -73,7 +74,9 @@ class FileRunner:
                 pass
 
     def run(self, src: Path, dst: Path, kind: str,
-            on_progress: Callable[[float], None]) -> RunResult:
+            on_progress: Callable[[float], None], *, mirror_media: bool = False,
+            audio_noise: bool = False, speed: float = 1.0,
+            quality: str = DEFAULT_QUALITY) -> RunResult:
         if self.cancelled:
             return RunResult(ok=False, cancelled=True)
 
@@ -85,7 +88,11 @@ class FileRunner:
             return RunResult(ok=False, error=f"Não foi possível usar a pasta de saída: {exc}")
 
         duration = probe_duration(self.ffprobe, src) if kind == "video" else None
-        cmd = build_command(self.ffmpeg, src, tmp, kind)
+        if duration:  # o progresso do ffmpeg é medido no tempo do arquivo de saída
+            duration /= normalize_speed(speed)
+        cmd = build_command(self.ffmpeg, src, tmp, kind,
+                            mirror_media=mirror_media, audio_noise=audio_noise,
+                            speed=speed, quality=quality)
         errors: deque[str] = deque(maxlen=12)
 
         try:

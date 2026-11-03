@@ -1,3 +1,4 @@
+from array import array
 import json
 import struct
 import subprocess
@@ -80,3 +81,44 @@ def ffprobe_info(ffprobe, path: Path) -> dict:
         capture_output=True, text=True, check=True,
     )
     return json.loads(out.stdout)
+
+
+def rgb_frame(ffmpeg, path, video=False):
+    args = [ffmpeg, "-v", "error", "-i", str(path)]
+    if video:
+        args += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
+    return subprocess.run(
+        args + ["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+        capture_output=True, check=True,
+    ).stdout
+
+
+def flip_rgb(pixels, width):
+    stride = width * 3
+    return b"".join(
+        pixels[row + col:row + col + 3]
+        for row in range(0, len(pixels), stride)
+        for col in range(stride - 3, -1, -3)
+    )
+
+
+def audio_samples(ffmpeg, path, stream=0):
+    out = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(path), "-map", f"0:a:{stream}",
+         "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"], capture_output=True, check=True,
+    )
+    samples = array("f")
+    samples.frombytes(out.stdout)
+    return samples
+
+
+@pytest.fixture(scope="session")
+def audio_test_video(tools, media_dir):
+    # Stereo: silence on the left and a tone on the right; a second, mono track.
+    return _gen(tools[0], [
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15:duration=1",
+        "-f", "lavfi", "-i", "aevalsrc=0|0.4*sin(2*PI*880*t):s=48000:d=1",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+        "-map", "0:v", "-map", "1:a", "-map", "2:a",
+        "-c:v", "libx264", "-c:a", "pcm_s16le", "-metadata", "title=SECRET",
+    ], media_dir / "audio-tracks.mkv")

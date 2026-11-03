@@ -14,6 +14,31 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _COMMON = ["-progress", "pipe:1", "-nostats", "-loglevel", "error"]
 
+# Ruído branco com pico de -70 dBFS; pequena folga evita somar acima do limite.
+# c=same mantém os canais de cada faixa. Sem fonte extra, a duração não muda.
+_LIGHT_NOISE_FILTER = "aeval=val(ch)*0.999683772234+0.000316227766*(2*random(0)-1):c=same"
+
+# Modos de codificação (preset do x264, CRF). Medido em 1080x1920:
+# "faster" ≈ 1,35x e "veryfast" ≈ 1,75x mais rápido que "medium", com qualidade quase igual.
+QUALITY_PRESETS = {
+    "maxima": ("medium", "18"),
+    "equilibrada": ("faster", "18"),
+    "rapida": ("veryfast", "19"),
+}
+DEFAULT_QUALITY = "maxima"
+
+SPEED_MIN, SPEED_MAX = 0.5, 2.0
+
+
+def normalize_speed(speed: float) -> float:
+    """Limita a velocidade a 0,5x–2,0x e arredonda para 2 casas."""
+    try:
+        speed = float(speed)
+    except (TypeError, ValueError):
+        return 1.0
+    return round(min(SPEED_MAX, max(SPEED_MIN, speed)), 2)
+
+
 IS_MAC = sys.platform == "darwin"
 # Comando sugerido ao usuário quando o ffmpeg não é encontrado.
 INSTALL_HINT = "brew install ffmpeg" if IS_MAC else "winget install Gyan.FFmpeg"
@@ -53,20 +78,30 @@ def find_tool(name: str) -> Optional[str]:
     return None
 
 
-def build_command(ffmpeg: str, src: Path, dst: Path, kind: str) -> list[str]:
-    """Monta o comando ffmpeg que remove metadados de `src` gravando em `dst`."""
+def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
+                  *, mirror_media: bool = False, audio_noise: bool = False,
+                  speed: float = 1.0, quality: str = DEFAULT_QUALITY) -> list[str]:
+    """Remove metadados, com espelhamento, ruído leve e velocidade opcionais."""
     cmd = [ffmpeg, "-y", "-hide_banner", "-nostdin", "-i", str(src)]
     if kind == "video":
+        speed = normalize_speed(speed)
+        preset, crf = QUALITY_PRESETS.get(quality, QUALITY_PRESETS[DEFAULT_QUALITY])
+        video_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        if mirror_media:
+            video_filter += ",hflip"
+        if speed != 1.0:
+            # Vídeo: encurta/alonga os timestamps. Áudio: atempo mantém o tom da voz.
+            video_filter += f",setpts=PTS/{speed:g}"
         cmd += [
             "-map_metadata", "-1",
             "-map_chapters", "-1",
             "-map", "0:v:0",
             "-map", "0:a?",
-            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-vf", video_filter,
             "-pix_fmt", "yuv420p",
             "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "18",
+            "-preset", preset,
+            "-crf", crf,
             "-c:a", "aac",
             "-b:a", "192k",
             "-movflags", "+faststart",
@@ -75,7 +110,17 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str) -> list[str]:
             "-flags:a", "+bitexact",
             # Sem isso o ffmpeg grava "Lavc libx264" no cabeçalho de cada stream.
             "-metadata:s", "encoder=",
+            # Remove as mensagens SEI do H.264, onde o x264 grava a própria
+            # versão e todas as opções de codificação ("x264 - core 165 ...").
+            "-bsf:v", "filter_units=remove_types=6",
         ]
+        audio_filters = []
+        if speed != 1.0:
+            audio_filters.append(f"atempo={speed:g}")
+        if audio_noise:
+            audio_filters.append(_LIGHT_NOISE_FILTER)
+        if audio_filters:
+            cmd += ["-af", ",".join(audio_filters)]
     else:
         cmd += [
             "-map_metadata", "-1",
@@ -84,6 +129,8 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str) -> list[str]:
             "-fflags", "+bitexact",
             "-flags:v", "+bitexact",
         ]
+        if mirror_media:
+            cmd += ["-vf", "hflip"]
         ext = dst.suffix.lower()
         if ext in (".jpg", ".jpeg"):
             cmd += ["-q:v", "1"]
