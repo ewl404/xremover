@@ -128,7 +128,12 @@ def test_mirror_option_changes_images_and_videos(window, tmp_path, sample_video,
     image_dst = out / "TESTE 2.png"
     original_pixels = rgb_frame(tools[0], sample_png)
     expected_pixels = flip_rgb(original_pixels, 320) if mirror else original_pixels
-    assert rgb_frame(tools[0], image_dst) == expected_pixels
+    # Cada passada altera ±1 nível numa fração dos pixels (maior quando o PNG precisa
+    # crescer pelo menos 10 KB), para o arquivo sair sempre novo.
+    got = rgb_frame(tools[0], image_dst)
+    assert len(got) == len(expected_pixels) and got != expected_pixels
+    diffs = [abs(a - b) for a, b in zip(got, expected_pixels) if a != b]
+    assert max(diffs) <= 1 and len(diffs) < len(got) * 0.25
     assert b"SECRET" not in image_dst.read_bytes()
 
 

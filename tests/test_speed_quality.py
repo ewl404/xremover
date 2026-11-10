@@ -26,7 +26,7 @@ def test_speed_filters_and_noise_chain():
     vf = c[c.index("-vf") + 1]
     af = c[c.index("-af") + 1]
     assert vf.endswith(",setpts=PTS/1.1")
-    assert af.startswith("atempo=1.1,aeval=")
+    assert af.startswith("atempo=1.1,volume=") and ",aeval=" in af
     assert c.count("-af") == 1
 
 

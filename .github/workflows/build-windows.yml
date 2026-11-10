@@ -1,0 +1,87 @@
+# Gera o Xremover para Windows (.zip com Xremover.exe + ffmpeg embutido) em PCs Windows
+# da nuvem do GitHub — não precisa ter um Windows.
+# Rodar: aba "Actions" > "Build Windows (ZIP)" > "Run workflow".
+# Também roda sozinho a cada push no master que mude o app, e ao criar uma tag v*
+# (ex.: v1.3.2), anexando o ZIP na Release.
+name: Build Windows (ZIP)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [master]
+    paths:
+      - "xremover/**"
+      - "tests/**"
+      - "build.bat"
+      - "requirements.txt"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Baixar ffmpeg (build Gyan essentials)
+        run: |
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          curl.exe -fL --retry 3 --retry-delay 5 -o $zip "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-unzip" -Force
+          $bin = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-unzip" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $bin) { throw "ffmpeg.exe não encontrado no zip" }
+          New-Item -ItemType Directory -Force vendor-win | Out-Null
+          Copy-Item "$($bin.DirectoryName)\ffmpeg.exe", "$($bin.DirectoryName)\ffprobe.exe" vendor-win\
+          "$PWD\vendor-win" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & vendor-win\ffmpeg.exe -hide_banner -version | Select-Object -First 1
+
+      - name: Preparar ambiente
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --upgrade pip
+          .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+      - name: Testes no Windows
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: .venv\Scripts\python.exe -m pytest -q
+
+      - name: Gerar Xremover.exe
+        shell: cmd
+        run: build.bat
+
+      - name: Embutir ffmpeg, autoteste e ZIP
+        run: |
+          Copy-Item vendor-win\ffmpeg.exe, vendor-win\ffprobe.exe dist\Xremover\
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process dist\Xremover\Xremover.exe -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Autoteste falhou (código $($p.ExitCode))" }
+          $version = (.venv\Scripts\python.exe -c "import xremover; print(xremover.APP_VERSION)").Trim()
+          $out = "dist\Xremover-$version-Windows-x64.zip"
+          Compress-Archive -Path dist\Xremover -DestinationPath $out -CompressionLevel Optimal
+          "Pronto: $out ($([math]::Round((Get-Item $out).Length / 1MB)) MB)"
+
+      - name: Enviar ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xremover-Windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Anexar na Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip

@@ -40,11 +40,19 @@ Se o número já existir na pasta, ele é pulado — **nada é sobrescrito**.
 - Arquivos com erro não param o lote; um `xremover-log-*.txt` é salvo na pasta de saída.
   Clicar em **Processar** de novo tenta apenas os que falharam.
 
-O hash depende do conteúdo do arquivo gerado. Alterar o vídeo pode mudar seu hash,
-mas repetir a mesma entrada e as mesmas opções não garante um hash diferente a cada execução.
+- **Arquivo sempre novo** → toda passada aplica uma variação aleatória e imperceptível
+  (brilho/contraste mínimos e ganho de ±0,05 dB no vídeo; ±1–2 níveis numa fração dos pixels
+  nas imagens). Mesmo uma mídia que já passou pelo app sai com hash diferente, e o tamanho
+  muda pelo menos 10 KB (para mais ou para menos, num valor sorteado a cada vez).
+  Exceção: BMP não tem compressão, então o tamanho fica igual (o hash muda).
+
+## Baixar (Windows)
+O GitHub gera `Xremover-<versão>-Windows-x64.zip` (com o ffmpeg embutido) a cada push no master:
+aba **Actions** > **Build Windows (ZIP)** > última execução > *Artifacts*. Extraia e abra `Xremover\Xremover.exe`.
 
 ## Requisitos
-- Windows 10/11 com ffmpeg no PATH (`winget install Gyan.FFmpeg`).
+- Windows 10/11. O ZIP já traz o ffmpeg; rodando pelo código-fonte, precisa do ffmpeg no PATH
+  (`winget install Gyan.FFmpeg`).
 - Para desenvolver: Python 3.11+.
 
 ## macOS (MacBook)

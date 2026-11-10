@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import random
 import re
 import subprocess
 import threading
@@ -10,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from .ffmpeg_cmd import (DEFAULT_QUALITY, NO_WINDOW, build_command, normalize_speed,
-                         parse_progress_line, probe_duration)
+from .ffmpeg_cmd import (DEFAULT_QUALITY, FIXED_SIZE_EXTS, MIN_SIZE_CHANGE, NO_WINDOW,
+                         build_command, normalize_speed, parse_progress_line, probe_duration)
 
 # Prioridade abaixo do normal: o PC continua responsivo durante o processamento.
 BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -47,6 +48,75 @@ def _lower_priority(pid: int) -> None:
         os.setpriority(os.PRIO_PROCESS, pid, POSIX_NICENESS)
     except OSError:
         pass
+
+
+class _SizePlan:
+    """Escolhe o ajuste de tamanho (knob de -1 a 1) de cada tentativa de codificação.
+
+    Imagens: sorteia um alvo (±11 KB a ±11 KB + 15% do arquivo) e faz uma busca
+    binária no knob até chegar perto dele; cada tentativa leva só centésimos de segundo.
+    Vídeos: um CRF sorteado já basta quase sempre; só recodifica se não mudou 10 KB.
+    """
+
+    MAX_IMAGE_TRIES = 12
+
+    def __init__(self, rng: random.Random, kind: str, dst: Path, src_size: Optional[int]):
+        self.src_size = src_size
+        self.direction = rng.choice((1, -1))
+        self.fixed = src_size is None or (kind == "image"
+                                          and dst.suffix.lower() in FIXED_SIZE_EXTS)
+        self.video = kind == "video"
+        self.tries = 0
+        self.lo, self.hi = -1.0, 1.0
+        extra = rng.uniform(0, max(4096, 0.15 * (src_size or 0)))
+        self.target = self.direction * (MIN_SIZE_CHANGE + 1024 + extra)
+        self.flipped = False
+        self.rng = rng
+
+    def _ok(self, size: int) -> bool:
+        return self.src_size is None or abs(size - self.src_size) >= MIN_SIZE_CHANGE
+
+    def score(self, size: int) -> tuple:
+        """Maior é melhor: primeiro mudar ≥10 KB, depois ficar perto do alvo sorteado."""
+        if self.src_size is None:
+            return (1, 0)
+        delta = size - self.src_size
+        if self._ok(size):
+            return (1, -abs(delta - self.target) if not self.video else 0)
+        return (0, abs(delta))
+
+    def first_knob(self) -> float:
+        if self.fixed:
+            return 0.0
+        if self.video:
+            return self.direction * self.rng.uniform(0.25, 0.7)
+        return 0.0
+
+    def next_knob(self, knob: float, size: int) -> Optional[float]:
+        self.tries += 1
+        if self.fixed:
+            return None
+        if self.video:  # no máximo 3 codificações: sorteada, mais forte, direção oposta
+            if self._ok(size) or self.tries >= 3:
+                return None
+            return self.direction * (1.0 if self.tries == 1 else -1.0)
+        delta = size - self.src_size
+        close = abs(delta - self.target) <= max(2048, 0.03 * abs(self.target))
+        if (self._ok(size) and close) or self.tries >= self.MAX_IMAGE_TRIES:
+            return None
+        if delta < self.target:
+            self.lo = knob
+        else:
+            self.hi = knob
+        if self.hi - self.lo < 0.02:  # alvo inalcançável nesta direção
+            if self._ok(size) or self.flipped:
+                return None
+            self.flipped = True
+            self.direction = -self.direction
+            self.target = -self.target
+            self.lo, self.hi = -1.0, 1.0
+            return 0.0
+        return (self.lo + self.hi) / 2
 
 
 class FileRunner:
@@ -90,9 +160,58 @@ class FileRunner:
         duration = probe_duration(self.ffprobe, src) if kind == "video" else None
         if duration:  # o progresso do ffmpeg é medido no tempo do arquivo de saída
             duration /= normalize_speed(speed)
-        cmd = build_command(self.ffmpeg, src, tmp, kind,
-                            mirror_media=mirror_media, audio_noise=audio_noise,
-                            speed=speed, quality=quality)
+        try:
+            src_size: Optional[int] = src.stat().st_size
+        except OSError:
+            src_size = None
+
+        # O tamanho final tem que mudar pelo menos MIN_SIZE_CHANGE em relação à entrada,
+        # para mais ou para menos, e cair num valor diferente a cada execução.
+        best = dst.with_name(f"{dst.stem}.tmp-best{dst.suffix}")
+        _safe_unlink(best)
+        best_score: Optional[tuple] = None
+        rng = random.Random()
+        seed = rng.getrandbits(32)  # mesma variação de pixels em todas as tentativas
+        plan = _SizePlan(rng, kind, dst, src_size)
+        knob = plan.first_knob()
+        while knob is not None:
+            cmd = build_command(self.ffmpeg, src, tmp, kind,
+                                mirror_media=mirror_media, audio_noise=audio_noise,
+                                speed=speed, quality=quality, seed=seed, size_knob=knob)
+            result = self._encode(cmd, tmp, duration, on_progress)
+            if not result.ok:
+                _safe_unlink(best)
+                return result
+            size = tmp.stat().st_size
+            score = plan.score(size)
+            if best_score is None or score > best_score:
+                try:
+                    tmp.replace(best)
+                except OSError as exc:
+                    _safe_unlink(tmp)
+                    _safe_unlink(best)
+                    return RunResult(ok=False, error=f"Não foi possível salvar '{dst.name}': {exc}")
+                best_score = score
+            else:
+                _safe_unlink(tmp)
+            if self.cancelled:
+                _safe_unlink(best)
+                return RunResult(ok=False, cancelled=True)
+            knob = plan.next_knob(knob, size)
+
+        try:
+            best.rename(dst)
+        except OSError as exc:
+            _safe_unlink(best)
+            return RunResult(ok=False, error=f"Não foi possível salvar '{dst.name}': {exc}")
+
+        on_progress(100.0)
+        return RunResult(ok=True)
+
+    def _encode(self, cmd: list[str], tmp: Path, duration: Optional[float],
+                on_progress: Callable[[float], None]) -> RunResult:
+        """Roda um ffmpeg até o fim; ok=True quando `tmp` foi gravado."""
+        _safe_unlink(tmp)
         errors: deque[str] = deque(maxlen=12)
 
         try:
@@ -138,12 +257,4 @@ class FileRunner:
             _safe_unlink(tmp)
             msg = "\n".join(errors) or f"ffmpeg terminou com código {code}"
             return RunResult(ok=False, error=msg)
-
-        try:
-            tmp.rename(dst)
-        except OSError as exc:
-            _safe_unlink(tmp)
-            return RunResult(ok=False, error=f"Não foi possível salvar '{dst.name}': {exc}")
-
-        on_progress(100.0)
         return RunResult(ok=True)
