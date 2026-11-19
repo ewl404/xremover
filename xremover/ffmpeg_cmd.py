@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from .effects import EffectParams, duotone_filter
+
 # Evita abrir janelas de console no Windows.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -94,6 +96,75 @@ def _image_variation(rng: random.Random, lossless: bool, knob: float = 0.0) -> s
     return f"geq=lum='{bump('lum')}':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)'"
 
 
+def _rgb_variation(rng: random.Random, knob: float = 0.0) -> str:
+    """Variação imperceptível em RGB (~1% dos pixels, ±2 níveis), para a saída ser sempre nova.
+
+    Usada no caminho do efeito "Tech / Digital", onde a composição já está em RGB (gbrp).
+    """
+    seed = rng.uniform(0, 1000)
+    density, delta = 0.01, 2
+    mask = (f"gt(mod(abs(sin(X*12.9898+Y*78.233+{seed:.6f})*43758.5453),1),"
+            f"{1 - density:.6f})")
+
+    def bump(plane: str) -> str:
+        return f"{plane}(X,Y)+{mask}*if(lt({plane}(X,Y),{255 - delta}),{delta},-{delta})"
+
+    return f"geq=r='{bump('r')}':g='{bump('g')}':b='{bump('b')}'"
+
+
+def _image_effect_filtergraph(p: "EffectParams", rng: random.Random, knob: float,
+                              mirror: bool) -> str:
+    """filter_complex do efeito em imagem: duotone (input 0) + overlay screen (input 1).
+
+    Entradas: [0:v] = imagem original, [1:v] = PNG do overlay (halftone/plexus/bokeh).
+    Saída: [out] já com a variação "sempre novo" aplicada.
+    """
+    tint = max(0.0, min(1.0, p.tint_strength * p.intensity))
+    pre = "hflip," if mirror else ""
+    parts: list[str] = []
+    if not p.duotone:
+        parts.append(f"[0:v]{pre}format=gbrp[base]")
+    elif tint >= 0.999:
+        parts.append(f"[0:v]{pre}{duotone_filter(p)}[base]")
+    else:
+        parts.append(f"[0:v]{pre}format=gbrp,split[o0][o1]")
+        parts.append(f"[o1]{duotone_filter(p)}[duo]")
+        parts.append(f"[o0][duo]blend=all_expr='A*(1-{tint:.4f})+B*{tint:.4f}'[base]")
+    parts.append("[1:v]format=gbrp[ovl]")
+    parts.append("[base][ovl]blend=all_mode=screen[lit]")
+    parts.append(f"[lit]{_rgb_variation(rng, knob)}[out]")
+    return ";".join(parts)
+
+
+def _video_effect_filtergraph(p: "EffectParams", rng: random.Random, mirror: bool,
+                              speed: float) -> str:
+    """filter_complex do efeito em vídeo: duotone (input 0) + overlay animado (input 1).
+
+    Entradas: [0:v] = vídeo original, [1:v] = sequência de PNGs do overlay (já no tamanho
+    par exato do vídeo). Saída [outv] = duotone -> screen do overlay -> variação (sempre
+    novo) -> setpts (velocidade). O overlay é a 2ª entrada do `screen` com `shortest=1`,
+    então a saída tem exatamente a duração do vídeo.
+    """
+    tint = max(0.0, min(1.0, p.tint_strength * p.intensity))
+    base_pre = "scale=trunc(iw/2)*2:trunc(ih/2)*2" + (",hflip" if mirror else "")
+    parts: list[str] = []
+    if not p.duotone:
+        parts.append(f"[0:v]{base_pre},format=gbrp[base]")
+    elif tint >= 0.999:
+        parts.append(f"[0:v]{base_pre},{duotone_filter(p)}[base]")
+    else:
+        parts.append(f"[0:v]{base_pre},format=gbrp,split[o0][o1]")
+        parts.append(f"[o1]{duotone_filter(p)}[duo]")
+        parts.append(f"[o0][duo]blend=all_expr='A*(1-{tint:.4f})+B*{tint:.4f}'[base]")
+    parts.append("[1:v]format=gbrp[ovl]")
+    parts.append("[base][ovl]blend=all_mode=screen:shortest=1[lit]")
+    tail = _video_variation(rng)
+    if speed != 1.0:
+        tail += f",setpts=PTS/{speed:g}"
+    parts.append(f"[lit]{tail}[outv]")
+    return ";".join(parts)
+
+
 def _video_variation(rng: random.Random) -> str:
     """Ajuste mínimo e aleatório de brilho/contraste/saturação, imperceptível a olho nu.
 
@@ -160,35 +231,52 @@ def find_tool(name: str) -> Optional[str]:
 def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
                   *, mirror_media: bool = False, audio_noise: bool = False,
                   speed: float = 1.0, quality: str = DEFAULT_QUALITY,
-                  seed: Optional[int] = None, size_knob: float = 0.0) -> list[str]:
+                  seed: Optional[int] = None, size_knob: float = 0.0,
+                  effect: Optional["EffectParams"] = None,
+                  overlay_path: Optional[Path] = None,
+                  overlay_fps: Optional[float] = None) -> list[str]:
     """Remove metadados, com espelhamento, ruído leve e velocidade opcionais.
 
     Toda execução aplica uma variação aleatória e imperceptível, para que o arquivo
     de saída seja sempre novo, mesmo quando a entrada já passou pelo app.
     `seed` fixa o sorteio (usado nos testes); None = aleatório a cada chamada.
     `size_knob` (-1 a 1) empurra o tamanho do arquivo para menos (<0) ou mais (>0).
+    `effect`/`overlay_path`: efeito visual "Tech / Digital" (imagem). `overlay_path` é o
+    PNG já renderizado do overlay (halftone/plexus/bokeh); duotone é feito aqui no ffmpeg.
     """
     knob = _clamp_knob(size_knob)
     rng = random.Random(seed)
+    use_effect = bool(effect and effect.enabled and overlay_path is not None
+                      and kind in ("image", "video"))
     cmd = [ffmpeg, "-y", "-hide_banner", "-nostdin", "-i", str(src)]
+    if use_effect:
+        if kind == "video":
+            # Sequência de PNGs do overlay (animado), apresentada nesta taxa de quadros.
+            cmd += ["-framerate", format(float(overlay_fps or 12.0), "g"), "-i", str(overlay_path)]
+        else:
+            cmd += ["-i", str(overlay_path)]
     if kind == "video":
         speed = normalize_speed(speed)
         preset, crf = QUALITY_PRESETS.get(quality, QUALITY_PRESETS[DEFAULT_QUALITY])
         # CRF ±1 muda o tamanho do vídeo em ~10%, sem diferença visível (aceita fração).
         crf = format(round(min(30.0, max(12.0, int(crf) - 3 * knob)), 2), "g")
-        video_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-        if mirror_media:
-            video_filter += ",hflip"
-        video_filter += "," + _video_variation(rng)
-        if speed != 1.0:
-            # Vídeo: encurta/alonga os timestamps. Áudio: atempo mantém o tom da voz.
-            video_filter += f",setpts=PTS/{speed:g}"
+        cmd += ["-map_metadata", "-1", "-map_chapters", "-1"]
+        if use_effect:
+            cmd += [
+                "-filter_complex", _video_effect_filtergraph(effect, rng, mirror_media, speed),
+                "-map", "[outv]",
+                "-map", "0:a?",
+            ]
+        else:
+            video_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            if mirror_media:
+                video_filter += ",hflip"
+            video_filter += "," + _video_variation(rng)
+            if speed != 1.0:
+                # Vídeo: encurta/alonga os timestamps. Áudio: atempo mantém o tom da voz.
+                video_filter += f",setpts=PTS/{speed:g}"
+            cmd += ["-map", "0:v:0", "-map", "0:a?", "-vf", video_filter]
         cmd += [
-            "-map_metadata", "-1",
-            "-map_chapters", "-1",
-            "-map", "0:v:0",
-            "-map", "0:a?",
-            "-vf", video_filter,
             "-pix_fmt", "yuv420p",
             "-c:v", "libx264",
             "-preset", preset,
@@ -213,18 +301,28 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
             audio_filters.append(_LIGHT_NOISE_FILTER)
         cmd += ["-af", ",".join(audio_filters)]
     else:
-        cmd += [
-            "-map_metadata", "-1",
-            "-map", "0:v:0",
-            "-frames:v", "1",
-            "-fflags", "+bitexact",
-            "-flags:v", "+bitexact",
-        ]
         ext = dst.suffix.lower()
-        image_filters = ["hflip"] if mirror_media else []
-        image_filters.append(_image_variation(rng, lossless=ext in LOSSLESS_IMAGE_EXTS,
-                                              knob=knob))
-        cmd += ["-vf", ",".join(image_filters)]
+        if use_effect:
+            cmd += [
+                "-map_metadata", "-1",
+                "-frames:v", "1",
+                "-fflags", "+bitexact",
+                "-flags:v", "+bitexact",
+                "-filter_complex", _image_effect_filtergraph(effect, rng, knob, mirror_media),
+                "-map", "[out]",
+            ]
+        else:
+            cmd += [
+                "-map_metadata", "-1",
+                "-map", "0:v:0",
+                "-frames:v", "1",
+                "-fflags", "+bitexact",
+                "-flags:v", "+bitexact",
+            ]
+            image_filters = ["hflip"] if mirror_media else []
+            image_filters.append(_image_variation(rng, lossless=ext in LOSSLESS_IMAGE_EXTS,
+                                                  knob=knob))
+            cmd += ["-vf", ",".join(image_filters)]
         if ext in (".jpg", ".jpeg"):
             cmd += ["-q:v", "2", *_jpeg_matrices(knob)]
         elif ext == ".webp":
@@ -251,6 +349,23 @@ def probe_duration(ffprobe: Optional[str], src: Path) -> Optional[float]:
         )
         value = float(out.stdout.strip().splitlines()[0])
         return value if value > 0 else None
+    except (ValueError, IndexError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def probe_dimensions(ffprobe: Optional[str], src: Path) -> Optional[tuple[int, int]]:
+    """Largura e altura do 1º stream de vídeo via ffprobe, ou None se indisponível."""
+    if not ffprobe:
+        return None
+    try:
+        out = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(src)],
+            capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW,
+        )
+        w, h = out.stdout.strip().splitlines()[0].split("x")
+        w, h = int(w), int(h)
+        return (w, h) if w > 0 and h > 0 else None
     except (ValueError, IndexError, OSError, subprocess.SubprocessError):
         return None
 

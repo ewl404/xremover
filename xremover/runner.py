@@ -146,7 +146,9 @@ class FileRunner:
     def run(self, src: Path, dst: Path, kind: str,
             on_progress: Callable[[float], None], *, mirror_media: bool = False,
             audio_noise: bool = False, speed: float = 1.0,
-            quality: str = DEFAULT_QUALITY) -> RunResult:
+            quality: str = DEFAULT_QUALITY, effect=None,
+            overlay_path: Optional[Path] = None,
+            overlay_fps: Optional[float] = None) -> RunResult:
         if self.cancelled:
             return RunResult(ok=False, cancelled=True)
 
@@ -177,7 +179,9 @@ class FileRunner:
         while knob is not None:
             cmd = build_command(self.ffmpeg, src, tmp, kind,
                                 mirror_media=mirror_media, audio_noise=audio_noise,
-                                speed=speed, quality=quality, seed=seed, size_knob=knob)
+                                speed=speed, quality=quality, seed=seed, size_knob=knob,
+                                effect=effect, overlay_path=overlay_path,
+                                overlay_fps=overlay_fps)
             result = self._encode(cmd, tmp, duration, on_progress)
             if not result.ok:
                 _safe_unlink(best)

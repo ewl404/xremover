@@ -12,9 +12,10 @@ from typing import Iterable, Optional
 from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
+    QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
+    QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLayout, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QSizePolicy, QStackedWidget, QTableView, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 
 from .. import APP_NAME, APP_SHORT_NAME, APP_VERSION
@@ -26,6 +27,7 @@ from .file_model import CANCELLED, DONE, ERROR, PENDING, PROCESSING, FileTableMo
 from .notifier import Notifier
 from .resources import asset_path
 from .style import for_platform
+from ..effects import DUOTONE_HIGH, DUOTONE_MID, DUOTONE_SHADOW, EffectParams, hex_to_rgb, rgb_to_hex
 
 _NAT = re.compile(r"(\d+)")
 
@@ -379,6 +381,8 @@ class MainWindow(QMainWindow):
                                       "(testado: 99,8% / 99,8% / 99,7% de similaridade).")
         lay.addWidget(self.quality_combo)
 
+        self._build_effect_section(lay)
+
         lay.addSpacing(6)
         lay.addWidget(_label("PRÉ-VISUALIZAÇÃO", "fieldLabel"))
         self.preview = _label("", "preview")
@@ -419,6 +423,149 @@ class MainWindow(QMainWindow):
         self.process_btn.clicked.connect(self.start_processing)
         self.cancel_btn.clicked.connect(self.request_cancel)
         return card
+
+    # -------------------------------------------- efeito "Tech / Digital"
+    def _pct_slider(self, label: str, value: int) -> tuple[QSlider, QHBoxLayout]:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        name = _label(label, "muted")
+        name.setMinimumWidth(96)
+        row.addWidget(name)
+        s = QSlider(Qt.Horizontal)
+        s.setRange(0, 100)
+        s.setValue(value)
+        s.setCursor(Qt.PointingHandCursor)
+        val = _label(f"{value}%", "muted")
+        val.setMinimumWidth(38)
+        val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        s.valueChanged.connect(lambda v, lb=val: lb.setText(f"{v}%"))
+        row.addWidget(s, 1)
+        row.addWidget(val)
+        return s, row
+
+    def _apply_swatch(self, btn: QPushButton, hex_color: str) -> None:
+        btn.setText(hex_color)
+        btn.setStyleSheet(f"QPushButton{{background:{hex_color}; color:#fff;"
+                          "border:1px solid rgba(255,255,255,0.3); border-radius:6px;}")
+
+    def _pick_color(self, key: str) -> None:
+        btn = self.color_btns[key]
+        chosen = QColorDialog.getColor(QColor(btn.property("rgb")), self, "Escolher cor")
+        if chosen.isValid():
+            self._apply_swatch(btn, chosen.name().upper())
+            btn.setProperty("rgb", chosen.name().upper())
+
+    def _build_effect_section(self, lay: QVBoxLayout) -> None:
+        d = EffectParams()
+        lay.addSpacing(10)
+        self.effect_check = QCheckBox("Efeito visual: Tech / Digital")
+        self.effect_check.setObjectName("techEffectCheckBox")
+        self.effect_check.setCursor(Qt.PointingHandCursor)
+        self.effect_check.setToolTip("Overlay de dados/IA: duotone azul + halftone nas bordas + "
+                                     "rede de pontos (plexus) + bokeh.")
+        lay.addWidget(self.effect_check)
+        hint = _label("Duotone azul, halftone nas bordas, rede de pontos e bokeh. "
+                      "Por enquanto só em imagens.", "muted")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        lay.addWidget(hint)
+
+        self.effect_box = QFrame()
+        self.effect_box.setObjectName("effectBox")
+        box = QVBoxLayout(self.effect_box)
+        box.setContentsMargins(0, 6, 0, 0)
+        box.setSpacing(6)
+
+        self.effect_intensity, row = self._pct_slider("INTENSIDADE", int(d.intensity * 100))
+        box.addLayout(row)
+
+        box.addWidget(_label("CAMADAS", "fieldLabel"))
+        self.layer_checks: dict[str, QCheckBox] = {}
+        layers_row = QHBoxLayout()
+        layers_row.setSpacing(12)
+        for key, text in (("duotone", "Duotone"), ("halftone", "Halftone"),
+                          ("plexus", "Plexus"), ("bokeh", "Bokeh")):
+            cb = QCheckBox(text)
+            cb.setChecked(getattr(d, key))
+            cb.setCursor(Qt.PointingHandCursor)
+            self.layer_checks[key] = cb
+            layers_row.addWidget(cb)
+        layers_row.addStretch()
+        box.addLayout(layers_row)
+
+        box.addWidget(_label("CORES DO DUOTONE · sombra · meio · luz", "fieldLabel"))
+        colors_row = QHBoxLayout()
+        colors_row.setSpacing(8)
+        self.color_btns: dict[str, QPushButton] = {}
+        for key, rgb in (("shadow", d.shadow), ("mid", d.mid), ("high", d.high)):
+            btn = QPushButton()
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(28)
+            btn.setProperty("rgb", rgb_to_hex(rgb))
+            self._apply_swatch(btn, rgb_to_hex(rgb))
+            btn.clicked.connect(lambda _=False, k=key: self._pick_color(k))
+            self.color_btns[key] = btn
+            colors_row.addWidget(btn, 1)
+        box.addLayout(colors_row)
+
+        box.addWidget(_label("OPACIDADE DAS CAMADAS", "fieldLabel"))
+        self.op_halftone, r1 = self._pct_slider("Halftone", int(d.halftone_opacity * 100))
+        self.op_plexus, r2 = self._pct_slider("Plexus", int(d.line_opacity * 100))
+        self.op_bokeh, r3 = self._pct_slider("Bokeh", int(d.bokeh_opacity * 100))
+        for r in (r1, r2, r3):
+            box.addLayout(r)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        self.spin_dotspacing = QDoubleSpinBox()
+        self.spin_dotspacing.setRange(0.4, 5.0)
+        self.spin_dotspacing.setSingleStep(0.1)
+        self.spin_dotspacing.setDecimals(1)
+        self.spin_dotspacing.setSuffix("%")
+        self.spin_dotspacing.setValue(d.dot_spacing * 100)
+        self.spin_nodes = QSpinBox()
+        self.spin_nodes.setRange(0, 200)
+        self.spin_nodes.setValue(d.node_count)
+        self.spin_linkdist = QDoubleSpinBox()
+        self.spin_linkdist.setRange(2.0, 40.0)
+        self.spin_linkdist.setSingleStep(0.5)
+        self.spin_linkdist.setDecimals(1)
+        self.spin_linkdist.setSuffix("%")
+        self.spin_linkdist.setValue(d.link_distance * 100)
+        for r, (text, widget) in enumerate((("Espaçamento dos pontos", self.spin_dotspacing),
+                                            ("Nº de nós (plexus)", self.spin_nodes),
+                                            ("Distância de ligação", self.spin_linkdist))):
+            grid.addWidget(_label(text, "muted"), r, 0)
+            grid.addWidget(widget, r, 1)
+        box.addLayout(grid)
+
+        lay.addWidget(self.effect_box)
+        self.effect_check.toggled.connect(self.effect_box.setVisible)
+        self.effect_box.setVisible(self.effect_check.isChecked())
+
+    def _effect_params(self) -> Optional[EffectParams]:
+        if not self.effect_check.isChecked():
+            return None
+
+        def rgb(key: str) -> tuple[int, int, int]:
+            return hex_to_rgb(self.color_btns[key].property("rgb"))
+
+        return EffectParams(
+            enabled=True,
+            intensity=self.effect_intensity.value() / 100,
+            duotone=self.layer_checks["duotone"].isChecked(),
+            halftone=self.layer_checks["halftone"].isChecked(),
+            plexus=self.layer_checks["plexus"].isChecked(),
+            bokeh=self.layer_checks["bokeh"].isChecked(),
+            shadow=rgb("shadow"), mid=rgb("mid"), high=rgb("high"),
+            halftone_opacity=self.op_halftone.value() / 100,
+            line_opacity=self.op_plexus.value() / 100,
+            bokeh_opacity=self.op_bokeh.value() / 100,
+            dot_spacing=self.spin_dotspacing.value() / 100,
+            node_count=self.spin_nodes.value(),
+            link_distance=self.spin_linkdist.value() / 100,
+        )
 
     def _stat_box(self, layout: QHBoxLayout, label: str) -> QLabel:
         box = QFrame()
@@ -486,6 +633,23 @@ class MainWindow(QMainWindow):
         quality = self.settings.value("quality", "equilibrada", str)
         idx = self.quality_combo.findData(quality)
         self.quality_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
+        d = EffectParams()
+        self.effect_check.setChecked(self.settings.value("effect_enabled", False, bool))
+        self.effect_box.setVisible(self.effect_check.isChecked())
+        self.effect_intensity.setValue(int(self.settings.value("effect_intensity", int(d.intensity * 100), int)))
+        for key in ("duotone", "halftone", "plexus", "bokeh"):
+            self.layer_checks[key].setChecked(self.settings.value(f"effect_layer_{key}", getattr(d, key), bool))
+        for key, rgb in (("shadow", d.shadow), ("mid", d.mid), ("high", d.high)):
+            hexv = self.settings.value(f"effect_color_{key}", rgb_to_hex(rgb), str)
+            self.color_btns[key].setProperty("rgb", hexv)
+            self._apply_swatch(self.color_btns[key], hexv)
+        self.op_halftone.setValue(int(self.settings.value("effect_op_halftone", int(d.halftone_opacity * 100), int)))
+        self.op_plexus.setValue(int(self.settings.value("effect_op_plexus", int(d.line_opacity * 100), int)))
+        self.op_bokeh.setValue(int(self.settings.value("effect_op_bokeh", int(d.bokeh_opacity * 100), int)))
+        self.spin_dotspacing.setValue(float(self.settings.value("effect_dotspacing", d.dot_spacing * 100, float)))
+        self.spin_nodes.setValue(int(self.settings.value("effect_nodes", d.node_count, int)))
+        self.spin_linkdist.setValue(float(self.settings.value("effect_linkdist", d.link_distance * 100, float)))
         self._update_speed_hint()
 
     def _save_settings(self) -> None:
@@ -495,6 +659,18 @@ class MainWindow(QMainWindow):
         self.settings.setValue("audio_noise", self.noise_check.isChecked())
         self.settings.setValue("speed", self.speed_spin.value())
         self.settings.setValue("quality", self.quality_combo.currentData())
+        self.settings.setValue("effect_enabled", self.effect_check.isChecked())
+        self.settings.setValue("effect_intensity", self.effect_intensity.value())
+        for key in ("duotone", "halftone", "plexus", "bokeh"):
+            self.settings.setValue(f"effect_layer_{key}", self.layer_checks[key].isChecked())
+        for key in ("shadow", "mid", "high"):
+            self.settings.setValue(f"effect_color_{key}", self.color_btns[key].property("rgb"))
+        self.settings.setValue("effect_op_halftone", self.op_halftone.value())
+        self.settings.setValue("effect_op_plexus", self.op_plexus.value())
+        self.settings.setValue("effect_op_bokeh", self.op_bokeh.value())
+        self.settings.setValue("effect_dotspacing", self.spin_dotspacing.value())
+        self.settings.setValue("effect_nodes", self.spin_nodes.value())
+        self.settings.setValue("effect_linkdist", self.spin_linkdist.value())
 
     @Slot()
     def _update_speed_hint(self, *args) -> None:
@@ -671,11 +847,13 @@ class MainWindow(QMainWindow):
         self._save_settings()
         items = self.model.items
         dsts = plan_output_paths([items[r].path for r in rows], out_dir, base)
+        effect = self._effect_params()
         jobs = [Job(r, items[r].path, d, items[r].kind,
                     mirror_media=self.mirror_check.isChecked(),
                     audio_noise=self.noise_check.isChecked(),
                     speed=normalize_speed(self.speed_spin.value()),
-                    quality=self.quality_combo.currentData() or DEFAULT_QUALITY)
+                    quality=self.quality_combo.currentData() or DEFAULT_QUALITY,
+                    effect=effect)
                 for r, d in zip(rows, dsts)]
         for job in jobs:
             self.model.set_status(job.index, PENDING, progress=0.0, error="")
