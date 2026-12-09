@@ -46,6 +46,28 @@ def test_initial_state(window):
     assert not window.noise_check.isChecked()
 
 
+def test_visible_variation_selector(window, tmp_path, sample_jpg, tools, monkeypatch):
+    assert window.visible_combo.currentData() == "media"  # padrão
+    window.visible_combo.setCurrentIndex(window.visible_combo.findData("forte"))
+    seen = []
+    from xremover.runner import FileRunner
+    real_run = FileRunner.run
+
+    def spy(self, *a, **kw):
+        seen.append(kw.get("visible_level"))
+        return real_run(self, *a, **kw)
+    monkeypatch.setattr(FileRunner, "run", spy)
+    window.add_paths([sample_jpg])
+    window.out_edit.setText(str(tmp_path / "out"))
+    window.name_edit.setText("FOTO")
+    window.start_processing()
+    assert not window.visible_combo.isEnabled()
+    assert _wait(lambda: not window.running)
+    assert window.visible_combo.isEnabled()
+    assert seen == ["forte"]
+    assert window.settings.value("visible_level") == "forte"  # escolha fica salva
+
+
 def test_add_and_preview(window, tmp_path, sample_video, sample_jpg):
     added, skipped = window.add_paths([sample_video, sample_jpg, sample_jpg, tmp_path / "x.txt"])
     assert (added, skipped) == (2, 2)
@@ -84,7 +106,13 @@ def test_full_batch_through_ui(window, tmp_path, sample_video, sample_jpg, tools
 @pytest.mark.parametrize("mirror", [True, False])
 @pytest.mark.parametrize("rotated", [False, True], ids=["landscape", "phone_rotation"])
 def test_mirror_option_changes_images_and_videos(window, tmp_path, sample_video, sample_png,
-                                               tools, mirror, rotated):
+                                               tools, mirror, rotated, monkeypatch):
+    # Este teste mede o espelhamento pixel a pixel, então desliga a variação visível
+    # (que muda enquadramento e cor de propósito; ela tem testes próprios).
+    from xremover.runner import FileRunner
+    real_run = FileRunner.run
+    monkeypatch.setattr(FileRunner, "run",
+                        lambda self, *a, **kw: real_run(self, *a, **{**kw, "visible_level": None}))
     src = sample_video
     if rotated:
         src = tmp_path / "celular.mov"

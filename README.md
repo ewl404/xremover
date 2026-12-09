@@ -46,6 +46,15 @@ Se o número já existir na pasta, ele é pulado — **nada é sobrescrito**.
   muda pelo menos 10 KB (para mais ou para menos, num valor sorteado a cada vez).
   Exceção: BMP não tem compressão, então o tamanho fica igual (o hash muda).
 
+- **Variação visível** (Leve / Média / Forte; padrão Média, escolha salva) → além do arquivo novo,
+  a **aparência** muda a cada passada, com ou sem o efeito Tech / Digital: enquadramento sorteado
+  (zoom, deslocamento, leve giro e perspectiva, sem borda preta e mantendo as dimensões) e cor
+  (brilho, contraste, saturação e matiz). Com o efeito ligado, a variação entra depois da composição
+  e a rede de pontos/bokeh também é sorteada de novo.
+  Distância de pHash (0–63) entre duas saídas da mesma origem, medida numa foto real:
+  Leve 2–4 · Média 2–6 · Forte 8–18. Leve/Média parecem a mesma foto; Forte é notável lado a lado
+  e pode cortar textos encostados na borda. Nenhum nível garante que plataformas não reconheçam o conteúdo.
+
 ## Baixar (Windows)
 O GitHub gera `Xremover-<versão>-Windows-x64.zip` (com o ffmpeg embutido) a cada push no master:
 aba **Actions** > **Build Windows (ZIP)** > última execução > *Artifacts*. Extraia e abra `Xremover\Xremover.exe`.

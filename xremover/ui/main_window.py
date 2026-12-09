@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, APP_SHORT_NAME, APP_VERSION
-from ..ffmpeg_cmd import DEFAULT_QUALITY, INSTALL_HINT, SPEED_MAX, SPEED_MIN, normalize_speed
+from ..ffmpeg_cmd import (DEFAULT_QUALITY, INSTALL_HINT, SPEED_MAX, SPEED_MIN, VISIBLE_DEFAULT,
+                          VISIBLE_LEVELS, normalize_speed)
 from ..media import IMAGE_EXTS, VIDEO_EXTS
 from ..naming import plan_output_paths, sanitize_base_name
 from ..worker import BatchWorker, Job
@@ -327,6 +328,25 @@ class MainWindow(QMainWindow):
         mirror_hint.setStyleSheet(for_platform("font-size: 9pt;"))
         lay.addWidget(mirror_hint)
 
+        lay.addSpacing(8)
+        lay.addWidget(_label("VARIAÇÃO VISÍVEL", "fieldLabel"))
+        self.visible_combo = QComboBox()
+        self.visible_combo.setObjectName("visibleLevelCombo")
+        self.visible_combo.setCursor(Qt.PointingHandCursor)
+        for key, text in (("leve", "Leve · parece a mesma foto"),
+                          ("media", "Média · leve mudança de corte e cor"),
+                          ("forte", "Forte · corte, giro e cor notáveis")):
+            self.visible_combo.addItem(text, key)
+        self.visible_combo.setToolTip(
+            "Cada imagem/vídeo sai com enquadramento (zoom, deslocamento, leve giro)\n"
+            "e cor sorteados a cada passada, com ou sem o efeito Tech / Digital.\n"
+            "Forte pode cortar textos encostados na borda.")
+        lay.addWidget(self.visible_combo)
+        visible_hint = _label("Mesma origem, resultado diferente a cada passada.", "muted")
+        visible_hint.setWordWrap(True)
+        visible_hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        lay.addWidget(visible_hint)
+
         lay.addSpacing(6)
         self.noise_check = QCheckBox("Adicionar ruído leve ao áudio")
         self.noise_check.setObjectName("audioNoiseCheckBox")
@@ -629,6 +649,9 @@ class MainWindow(QMainWindow):
         previous_mirror = self.settings.value("mirror_video", True, bool)
         self.mirror_check.setChecked(self.settings.value("mirror_media", previous_mirror, bool))
         self.noise_check.setChecked(self.settings.value("audio_noise", False, bool))
+        level = self.settings.value("visible_level", VISIBLE_DEFAULT, str)
+        idx = self.visible_combo.findData(level if level in VISIBLE_LEVELS else VISIBLE_DEFAULT)
+        self.visible_combo.setCurrentIndex(max(0, idx))
         self.speed_spin.setValue(normalize_speed(self.settings.value("speed", 1.0, float)))
         quality = self.settings.value("quality", "equilibrada", str)
         idx = self.quality_combo.findData(quality)
@@ -657,6 +680,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("base_name", self.name_edit.text())
         self.settings.setValue("mirror_media", self.mirror_check.isChecked())
         self.settings.setValue("audio_noise", self.noise_check.isChecked())
+        self.settings.setValue("visible_level", self.visible_combo.currentData())
         self.settings.setValue("speed", self.speed_spin.value())
         self.settings.setValue("quality", self.quality_combo.currentData())
         self.settings.setValue("effect_enabled", self.effect_check.isChecked())
@@ -804,7 +828,7 @@ class MainWindow(QMainWindow):
             self.ready_hint.setText(problems[0] if problems else "Você será notificado quando terminar.")
         for w in (self.add_files_btn, self.add_folder_btn, self.clear_btn, self.out_btn,
                   self.name_edit, self.mirror_check, self.noise_check,
-                  self.speed_spin, self.quality_combo, *self.speed_buttons):
+                  self.visible_combo, self.speed_spin, self.quality_combo, *self.speed_buttons):
             w.setEnabled(not running)
         has_sel = bool(self.table.selectionModel().selectedRows())
         self.remove_btn.setEnabled(not running and has_sel)
@@ -853,7 +877,8 @@ class MainWindow(QMainWindow):
                     audio_noise=self.noise_check.isChecked(),
                     speed=normalize_speed(self.speed_spin.value()),
                     quality=self.quality_combo.currentData() or DEFAULT_QUALITY,
-                    effect=effect)
+                    effect=effect,
+                    visible_level=self.visible_combo.currentData() or VISIBLE_DEFAULT)
                 for r, d in zip(rows, dsts)]
         for job in jobs:
             self.model.set_status(job.index, PENDING, progress=0.0, error="")

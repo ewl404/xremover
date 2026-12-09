@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import math
+import random
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, Sequence
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from .effects import EffectParams, render_overlay_png, render_overlay_sequence
-from .ffmpeg_cmd import probe_dimensions, probe_duration
+from .ffmpeg_cmd import VISIBLE_DEFAULT, probe_dimensions, probe_duration
 from .runner import FileRunner
 
 # Overlay de vídeo: taxa de quadros do overlay e teto de quadros renderizados
@@ -47,6 +48,7 @@ class Job:
     speed: float = 1.0
     quality: str = "maxima"
     effect: Optional[EffectParams] = None
+    visible_level: Optional[str] = VISIBLE_DEFAULT  # "leve"/"media"/"forte"
 
 
 class BatchWorker(QObject):
@@ -71,6 +73,8 @@ class BatchWorker(QObject):
         """
         if not (job.effect and job.effect.enabled):
             return None
+        # Rede de pontos/bokeh sorteada a cada passada: o efeito também sai diferente.
+        job = replace(job, effect=replace(job.effect, seed=random.getrandbits(31)))
         if job.kind == "image":
             overlay = job.dst.with_name(f"{job.dst.stem}.ovl.png")
             try:
@@ -126,6 +130,7 @@ class BatchWorker(QObject):
                     effect=job.effect if overlay else None,
                     overlay_path=overlay.path if overlay else None,
                     overlay_fps=overlay.fps if overlay else None,
+                    visible_level=job.visible_level,
                 )
             finally:
                 if overlay is not None:

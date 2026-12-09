@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from .ffmpeg_cmd import (DEFAULT_QUALITY, FIXED_SIZE_EXTS, MIN_SIZE_CHANGE, NO_WINDOW,
+from .ffmpeg_cmd import (DEFAULT_QUALITY, probe_dimensions, FIXED_SIZE_EXTS, MIN_SIZE_CHANGE, NO_WINDOW,
                          build_command, normalize_speed, parse_progress_line, probe_duration)
 
 # Prioridade abaixo do normal: o PC continua responsivo durante o processamento.
@@ -148,7 +148,8 @@ class FileRunner:
             audio_noise: bool = False, speed: float = 1.0,
             quality: str = DEFAULT_QUALITY, effect=None,
             overlay_path: Optional[Path] = None,
-            overlay_fps: Optional[float] = None) -> RunResult:
+            overlay_fps: Optional[float] = None,
+            visible_level: Optional[str] = None) -> RunResult:
         if self.cancelled:
             return RunResult(ok=False, cancelled=True)
 
@@ -174,6 +175,8 @@ class FileRunner:
         best_score: Optional[tuple] = None
         rng = random.Random()
         seed = rng.getrandbits(32)  # mesma variação de pixels em todas as tentativas
+        # Proporção da origem: define quanto a variação visível pode girar sem borda preta.
+        dims = probe_dimensions(self.ffprobe, src) if visible_level else None
         plan = _SizePlan(rng, kind, dst, src_size)
         knob = plan.first_knob()
         while knob is not None:
@@ -181,7 +184,8 @@ class FileRunner:
                                 mirror_media=mirror_media, audio_noise=audio_noise,
                                 speed=speed, quality=quality, seed=seed, size_knob=knob,
                                 effect=effect, overlay_path=overlay_path,
-                                overlay_fps=overlay_fps)
+                                overlay_fps=overlay_fps,
+                                visible_level=visible_level, dims=dims)
             result = self._encode(cmd, tmp, duration, on_progress)
             if not result.ok:
                 _safe_unlink(best)

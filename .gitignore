@@ -7,3 +7,4 @@ dist/
 *.spec
 build.log
 !IOS/Xremover-mac.spec
+IOS/backup-*/

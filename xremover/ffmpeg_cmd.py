@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import glob
+import math
 import os
 import random
 import shutil
@@ -113,7 +114,7 @@ def _rgb_variation(rng: random.Random, knob: float = 0.0) -> str:
 
 
 def _image_effect_filtergraph(p: "EffectParams", rng: random.Random, knob: float,
-                              mirror: bool) -> str:
+                              mirror: bool, visible: str = "") -> str:
     """filter_complex do efeito em imagem: duotone (input 0) + overlay screen (input 1).
 
     Entradas: [0:v] = imagem original, [1:v] = PNG do overlay (halftone/plexus/bokeh).
@@ -132,12 +133,12 @@ def _image_effect_filtergraph(p: "EffectParams", rng: random.Random, knob: float
         parts.append(f"[o0][duo]blend=all_expr='A*(1-{tint:.4f})+B*{tint:.4f}'[base]")
     parts.append("[1:v]format=gbrp[ovl]")
     parts.append("[base][ovl]blend=all_mode=screen[lit]")
-    parts.append(f"[lit]{_rgb_variation(rng, knob)}[out]")
+    parts.append(f"[lit]{visible + ',' if visible else ''}{_rgb_variation(rng, knob)}[out]")
     return ";".join(parts)
 
 
 def _video_effect_filtergraph(p: "EffectParams", rng: random.Random, mirror: bool,
-                              speed: float) -> str:
+                              speed: float, visible: str = "") -> str:
     """filter_complex do efeito em vídeo: duotone (input 0) + overlay animado (input 1).
 
     Entradas: [0:v] = vídeo original, [1:v] = sequência de PNGs do overlay (já no tamanho
@@ -158,11 +159,82 @@ def _video_effect_filtergraph(p: "EffectParams", rng: random.Random, mirror: boo
         parts.append(f"[o0][duo]blend=all_expr='A*(1-{tint:.4f})+B*{tint:.4f}'[base]")
     parts.append("[1:v]format=gbrp[ovl]")
     parts.append("[base][ovl]blend=all_mode=screen:shortest=1[lit]")
-    tail = _video_variation(rng)
+    tail = (visible + "," if visible else "") + _video_variation(rng)
     if speed != 1.0:
         tail += f",setpts=PTS/{speed:g}"
     parts.append(f"[lit]{tail}[outv]")
     return ";".join(parts)
+
+
+# "Variação visível": faixas sorteadas a cada passada, por intensidade.
+#   zoom: quanto do quadro é cortado (1,08 = 8%) · rot: rotação em graus
+#   bri/con/sat: brilho, contraste e saturação · hue: giro de matiz em graus
+VISIBLE_LEVELS = {
+    "leve":  dict(zoom=(1.04, 1.07), rot=(0.6, 1.5), bri=(0.010, 0.025),
+                  con=(0.02, 0.05), sat=(0.04, 0.08), hue=(2.0, 4.0)),
+    "media": dict(zoom=(1.07, 1.11), rot=(1.2, 2.5), bri=(0.020, 0.040),
+                  con=(0.04, 0.07), sat=(0.07, 0.13), hue=(3.0, 7.0)),
+    "forte": dict(zoom=(1.11, 1.17), rot=(2.0, 3.5), bri=(0.030, 0.060),
+                  con=(0.06, 0.10), sat=(0.12, 0.20), hue=(6.0, 11.0)),
+}
+VISIBLE_DEFAULT = "media"
+
+
+def _visible_variation(rng: random.Random, level: str,
+                       dims: Optional[tuple[int, int]] = None) -> str:
+    """Muda a aparência da imagem: enquadramento novo + ajuste de cor, sorteados a cada vez.
+
+    O enquadramento usa o filtro `perspective`, que leva um quadrilátero de dentro da imagem
+    para o quadro inteiro, mantendo as dimensões: isso faz zoom, desloca o centro, gira e
+    entorta um pouco a perspectiva de uma vez só, sem bordas pretas (os 4 cantos sempre
+    caem dentro da imagem). `dims` (largura, altura) só serve para calcular essa margem;
+    sem ele, assume proporção até 2:1 (cobre 9:16 e 4:5, em pé ou deitado).
+    """
+    cfg = VISIBLE_LEVELS.get(level, VISIBLE_LEVELS[VISIBLE_DEFAULT])
+    if dims and dims[0] > 0 and dims[1] > 0:
+        ratio = max(dims[0] / dims[1], dims[1] / dims[0])
+    else:
+        ratio = 2.0
+    # Margem de folga para os dois eixos (vale com a imagem em pé ou deitada, ex. vídeo
+    # de celular com rotação nos metadados).
+    zoom = rng.uniform(*cfg["zoom"])
+    theta = math.radians(_signed(rng, *cfg["rot"]))
+    while True:
+        c, s = math.cos(theta), abs(math.sin(theta))
+        margin = 0.5 - (c + s * ratio) / (2 * zoom)
+        if margin >= 0.004 or abs(theta) < 1e-4:
+            break
+        theta *= 0.7  # rotação grande demais para esse zoom/proporção: reduz
+    margin = max(0.0, margin)
+    cu = 0.5 + rng.uniform(-0.6, 0.6) * margin
+    cv = 0.5 + rng.uniform(-0.6, 0.6) * margin
+    c, s = math.cos(theta), math.sin(theta)
+    corners = []
+    # Ordem do `perspective`: sup-esq, sup-dir, inf-esq, inf-dir.
+    for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+        ju = rng.uniform(-0.35, 0.35) * margin  # leve "entortada" de perspectiva
+        jv = rng.uniform(-0.35, 0.35) * margin
+        # x = W*(cu + c*sx/2z + ju) - H*(s*sy/2z) ; y = H*(cv + c*sy/2z + jv) + W*(s*sx/2z)
+        x = f"W*{cu + c * sx / (2 * zoom) + ju:.6f}{_term('H', -s * sy / (2 * zoom))}"
+        y = f"H*{cv + c * sy / (2 * zoom) + jv:.6f}{_term('W', s * sx / (2 * zoom))}"
+        corners.append((x, y))
+    persp = "perspective=" + ":".join(
+        f"x{i}='{x}':y{i}='{y}'" for i, (x, y) in enumerate(corners)) + ":interpolation=cubic"
+    color = (f"eq=brightness={_signed(rng, *cfg['bri']):.4f}"
+             f":contrast={1 + _signed(rng, *cfg['con']):.4f}"
+             f":saturation={1 + _signed(rng, *cfg['sat']):.4f}")
+    hue = f"hue=h={_signed(rng, *cfg['hue']):.3f}"
+    return f"{persp},{color},{hue}"
+
+
+def _term(var: str, k: float) -> str:
+    """'+W*0.01' / '-W*0.01': termo de expressão do ffmpeg com o sinal explícito."""
+    return f"{'-' if k < 0 else '+'}{var}*{abs(k):.6f}"
+
+
+def _visible_rng(seed: Optional[int]) -> random.Random:
+    """Sorteio próprio da variação visível: não altera os outros sorteios do comando."""
+    return random.Random(None if seed is None else f"visible:{seed}")
 
 
 def _video_variation(rng: random.Random) -> str:
@@ -234,7 +306,9 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
                   seed: Optional[int] = None, size_knob: float = 0.0,
                   effect: Optional["EffectParams"] = None,
                   overlay_path: Optional[Path] = None,
-                  overlay_fps: Optional[float] = None) -> list[str]:
+                  overlay_fps: Optional[float] = None,
+                  visible_level: Optional[str] = None,
+                  dims: Optional[tuple[int, int]] = None) -> list[str]:
     """Remove metadados, com espelhamento, ruído leve e velocidade opcionais.
 
     Toda execução aplica uma variação aleatória e imperceptível, para que o arquivo
@@ -243,9 +317,13 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
     `size_knob` (-1 a 1) empurra o tamanho do arquivo para menos (<0) ou mais (>0).
     `effect`/`overlay_path`: efeito visual "Tech / Digital" (imagem). `overlay_path` é o
     PNG já renderizado do overlay (halftone/plexus/bokeh); duotone é feito aqui no ffmpeg.
+    `visible_level` ("leve"/"media"/"forte"; None desliga): variação VISÍVEL sorteada a cada
+    passada (enquadramento + cor), com ou sem o efeito. `dims` = (largura, altura) da origem.
     """
     knob = _clamp_knob(size_knob)
     rng = random.Random(seed)
+    visible = (_visible_variation(_visible_rng(seed), visible_level, dims)
+               if visible_level else "")
     use_effect = bool(effect and effect.enabled and overlay_path is not None
                       and kind in ("image", "video"))
     cmd = [ffmpeg, "-y", "-hide_banner", "-nostdin", "-i", str(src)]
@@ -263,7 +341,8 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
         cmd += ["-map_metadata", "-1", "-map_chapters", "-1"]
         if use_effect:
             cmd += [
-                "-filter_complex", _video_effect_filtergraph(effect, rng, mirror_media, speed),
+                "-filter_complex", _video_effect_filtergraph(effect, rng, mirror_media, speed,
+                                                             visible),
                 "-map", "[outv]",
                 "-map", "0:a?",
             ]
@@ -271,6 +350,8 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
             video_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
             if mirror_media:
                 video_filter += ",hflip"
+            if visible:
+                video_filter += "," + visible
             video_filter += "," + _video_variation(rng)
             if speed != 1.0:
                 # Vídeo: encurta/alonga os timestamps. Áudio: atempo mantém o tom da voz.
@@ -308,7 +389,8 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
                 "-frames:v", "1",
                 "-fflags", "+bitexact",
                 "-flags:v", "+bitexact",
-                "-filter_complex", _image_effect_filtergraph(effect, rng, knob, mirror_media),
+                "-filter_complex", _image_effect_filtergraph(effect, rng, knob, mirror_media,
+                                                             visible),
                 "-map", "[out]",
             ]
         else:
@@ -320,6 +402,8 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
                 "-flags:v", "+bitexact",
             ]
             image_filters = ["hflip"] if mirror_media else []
+            if visible:
+                image_filters.append(visible)
             image_filters.append(_image_variation(rng, lossless=ext in LOSSLESS_IMAGE_EXTS,
                                                   knob=knob))
             cmd += ["-vf", ",".join(image_filters)]
