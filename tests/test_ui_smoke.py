@@ -193,3 +193,69 @@ def test_effect_range_controls(window):
     p = window._effect_params()
     assert (p.line_opacity, p.line_opacity_max) == (0.10, 0.70)
     assert p.bokeh_opacity == p.bokeh_opacity_max == 0.05
+
+
+def test_saved_edits_switch_and_come_back(window, tmp_path, tools):
+    # Edição A: espelho ligado, Forte, efeito ligado com cor própria.
+    window.mirror_check.setChecked(True)
+    window.visible_combo.setCurrentIndex(window.visible_combo.findData("forte"))
+    window.speed_spin.setValue(1.1)
+    window.effect_check.setChecked(True)
+    window.op_plexus.setValue(12)
+    window.op_plexus_max.setValue(80)
+    window.color_btns["mid"].setProperty("rgb", "#123456")
+    assert window.save_preset("Minha edição A")
+    state_a = window._edit_state()
+
+    # Muda tudo para uma edição B e salva também.
+    window.mirror_check.setChecked(False)
+    window.visible_combo.setCurrentIndex(window.visible_combo.findData("leve"))
+    window.speed_spin.setValue(0.9)
+    window.effect_check.setChecked(False)
+    assert window.save_preset("B")
+    assert window._edit_state() != state_a
+
+    # Um clique na A: volta exatamente para ela.
+    idx = window.preset_combo.findData("Minha edição A")
+    window.preset_combo.setCurrentIndex(idx)
+    window.preset_combo.activated.emit(idx)
+    assert window._edit_state() == state_a
+    assert window.color_btns["mid"].property("rgb") == "#123456"
+    assert window.effect_box.isVisibleTo(window)
+
+    # Fechar e abrir de novo: as edições e a escolhida continuam lá.
+    window._save_settings()
+    window.settings.sync()
+    again = MainWindow(*tools, ffmpeg_version="9.0",
+                       settings=QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    try:
+        names = [again.preset_combo.itemData(i) for i in range(again.preset_combo.count())]
+        assert names == ["", "B", "Minha edição A"]
+        assert again.preset_combo.currentData() == "Minha edição A"
+        assert again._edit_state() == state_a
+    finally:
+        again.close()
+
+    # Excluir.
+    assert window.delete_preset("B")
+    names = [window.preset_combo.itemData(i) for i in range(window.preset_combo.count())]
+    assert names == ["", "Minha edição A"]
+
+
+def test_saved_edit_does_not_touch_output_folder_or_name(window, tmp_path):
+    window.out_edit.setText(str(tmp_path / "pasta1"))
+    window.name_edit.setText("NOME1")
+    window.save_preset("X")
+    window.out_edit.setText(str(tmp_path / "pasta2"))
+    window.name_edit.setText("NOME2")
+    window.apply_preset("X")
+    assert window.out_edit.text() == str(tmp_path / "pasta2") and window.name_edit.text() == "NOME2"
+
+
+def test_old_saved_edit_with_missing_fields(window):
+    import json
+    window.settings.setValue("edit_presets", json.dumps({"antiga": {"mirror_media": False}}))
+    window._refresh_presets()
+    window.effect_check.setChecked(True)
+    assert window.apply_preset("antiga")
+    assert not window.mirror_check.isChecked() and window.effect_check.isChecked()

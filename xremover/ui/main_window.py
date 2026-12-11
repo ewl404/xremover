@@ -1,6 +1,7 @@
 """Janela principal do Xremover."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -14,7 +15,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QShortc
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLayout, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
+    QHeaderView, QInputDialog, QLabel, QLayout, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 
@@ -298,6 +299,7 @@ class MainWindow(QMainWindow):
         metadata_hint.setWordWrap(True)
         metadata_hint.setStyleSheet(for_platform("font-size: 9pt;"))
         lay.addWidget(metadata_hint)
+        self._build_presets_section(lay)
         lay.addSpacing(4)
 
         lay.addWidget(_label("PASTA DE DESTINO", "fieldLabel"))
@@ -451,6 +453,139 @@ class MainWindow(QMainWindow):
         self.process_btn.clicked.connect(self.start_processing)
         self.cancel_btn.clicked.connect(self.request_cancel)
         return card
+
+    # -------------------------------------------- edições salvas (presets)
+    def _build_presets_section(self, lay: QVBoxLayout) -> None:
+        lay.addSpacing(4)
+        lay.addWidget(_label("EDIÇÕES SALVAS", "fieldLabel"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.preset_combo = QComboBox()
+        self.preset_combo.setObjectName("presetCombo")
+        self.preset_combo.setCursor(Qt.PointingHandCursor)
+        self.preset_combo.setToolTip("Escolha uma edição salva para voltar a ela na hora.")
+        # Não deixa nomes longos alargarem o painel: a lista ocupa só o espaço que sobra.
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.setMinimumContentsLength(8)
+        self.preset_combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        row.addWidget(self.preset_combo, 1)
+        self.preset_save_btn = QPushButton("Salvar edição")
+        self.preset_save_btn.setObjectName("presetSaveButton")
+        self.preset_save_btn.setCursor(Qt.PointingHandCursor)
+        self.preset_save_btn.setToolTip(
+            "Guarda espelhar, variação visível, ruído, velocidade, modo de codificação\n"
+            "e todo o efeito Tech / Digital com um nome. Mesmo nome = atualiza.")
+        row.addWidget(self.preset_save_btn)
+        self.preset_delete_btn = QPushButton("Excluir")
+        self.preset_delete_btn.setObjectName("ghost")
+        self.preset_delete_btn.setCursor(Qt.PointingHandCursor)
+        self.preset_delete_btn.setToolTip("Apaga a edição salva escolhida.")
+        row.addWidget(self.preset_delete_btn)
+        lay.addLayout(row)
+        self.preset_hint = _label("Salve a edição atual e volte a ela com um clique.", "muted")
+        self.preset_hint.setWordWrap(True)
+        self.preset_hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        lay.addWidget(self.preset_hint)
+        self.preset_combo.activated.connect(self._on_preset_chosen)
+        self.preset_save_btn.clicked.connect(self._ask_and_save_preset)
+        self.preset_delete_btn.clicked.connect(self._ask_and_delete_preset)
+
+    _PRESET_PLACEHOLDER = "— Escolher edição salva —"
+
+    def _presets(self) -> dict[str, dict]:
+        try:
+            data = json.loads(self.settings.value("edit_presets", "{}", str) or "{}")
+            return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+        except (ValueError, AttributeError):
+            return {}
+
+    def _store_presets(self, presets: dict[str, dict]) -> None:
+        self.settings.setValue("edit_presets", json.dumps(presets, ensure_ascii=False))
+        self.settings.sync()
+
+    def _refresh_presets(self, select: str = "") -> None:
+        names = sorted(self._presets(), key=str.lower)
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.clear()
+        self.preset_combo.addItem(self._PRESET_PLACEHOLDER if names
+                                  else "Nenhuma edição salva ainda", "")
+        for name in names:
+            self.preset_combo.addItem(name, name)
+        idx = self.preset_combo.findData(select) if select else 0
+        self.preset_combo.setCurrentIndex(max(0, idx))
+        self.preset_combo.blockSignals(False)
+        self.preset_delete_btn.setEnabled(bool(self.preset_combo.currentData()))
+
+    def save_preset(self, name: str) -> bool:
+        """Salva (ou atualiza) a edição atual com esse nome."""
+        name = name.strip()
+        if not name:
+            return False
+        presets = self._presets()
+        presets[name] = self._edit_state()
+        self._store_presets(presets)
+        self._refresh_presets(select=name)
+        self.settings.setValue("edit_preset_current", name)
+        self.preset_hint.setText(f"Edição “{name}” salva.")
+        return True
+
+    def apply_preset(self, name: str) -> bool:
+        """Volta para a edição salva com esse nome."""
+        state = self._presets().get(name)
+        if state is None:
+            return False
+        self._apply_edit_state(state)
+        self._refresh_presets(select=name)
+        self.settings.setValue("edit_preset_current", name)
+        self._save_settings()
+        self.preset_hint.setText(f"Usando a edição “{name}”.")
+        self._update_state()
+        return True
+
+    def delete_preset(self, name: str) -> bool:
+        presets = self._presets()
+        if name not in presets:
+            return False
+        del presets[name]
+        self._store_presets(presets)
+        self._refresh_presets()
+        if self.settings.value("edit_preset_current", "", str) == name:
+            self.settings.setValue("edit_preset_current", "")
+        self.preset_hint.setText(f"Edição “{name}” excluída.")
+        return True
+
+    @Slot(int)
+    def _on_preset_chosen(self, _index: int) -> None:
+        name = self.preset_combo.currentData()
+        if name:
+            self.apply_preset(name)
+        else:
+            self.preset_delete_btn.setEnabled(False)
+
+    @Slot()
+    def _ask_and_save_preset(self) -> None:
+        current = self.preset_combo.currentData() or ""
+        name, ok = QInputDialog.getText(self, APP_NAME, "Nome desta edição:", text=current)
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+        if name in self._presets() and name != current:
+            answer = QMessageBox.question(
+                self, APP_NAME, f"Já existe uma edição “{name}”. Substituir?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+        self.save_preset(name)
+
+    @Slot()
+    def _ask_and_delete_preset(self) -> None:
+        name = self.preset_combo.currentData()
+        if not name:
+            return
+        answer = QMessageBox.question(self, APP_NAME, f"Excluir a edição “{name}”?",
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self.delete_preset(name)
 
     # -------------------------------------------- efeito "Tech / Digital"
     def _pct_slider(self, label: str, value: int) -> tuple[QSlider, QHBoxLayout]:
@@ -694,62 +829,117 @@ class MainWindow(QMainWindow):
             self.out_edit.setText(out)
             self.out_edit.setToolTip(out)
         self.name_edit.setText(self.settings.value("base_name", "", str))
-        previous_mirror = self.settings.value("mirror_video", True, bool)
-        self.mirror_check.setChecked(self.settings.value("mirror_media", previous_mirror, bool))
-        self.noise_check.setChecked(self.settings.value("audio_noise", False, bool))
-        level = self.settings.value("visible_level", VISIBLE_DEFAULT, str)
-        idx = self.visible_combo.findData(level if level in VISIBLE_LEVELS else VISIBLE_DEFAULT)
-        self.visible_combo.setCurrentIndex(max(0, idx))
-        self.speed_spin.setValue(normalize_speed(self.settings.value("speed", 1.0, float)))
-        quality = self.settings.value("quality", "equilibrada", str)
-        idx = self.quality_combo.findData(quality)
-        self.quality_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._apply_edit_state(self._settings_edit_state())
+        self._refresh_presets(select=self.settings.value("edit_preset_current", "", str))
 
+    def _settings_edit_state(self) -> dict:
+        """A edição gravada nas configurações (com os padrões e a migração das versões antigas)."""
+        v = self.settings.value
         d = EffectParams()
-        self.effect_check.setChecked(self.settings.value("effect_enabled", False, bool))
-        self.effect_box.setVisible(self.effect_check.isChecked())
-        self.effect_intensity.setValue(int(self.settings.value("effect_intensity", int(d.intensity * 100), int)))
+        state = {
+            "mirror_media": v("mirror_media", v("mirror_video", True, bool), bool),
+            "audio_noise": v("audio_noise", False, bool),
+            "visible_level": v("visible_level", VISIBLE_DEFAULT, str),
+            "speed": v("speed", 1.0, float),
+            "quality": v("quality", "equilibrada", str),
+            "effect_enabled": v("effect_enabled", False, bool),
+            "effect_intensity": v("effect_intensity", int(d.intensity * 100), int),
+            "effect_op_halftone": v("effect_op_halftone", int(d.halftone_opacity * 100), int),
+            "effect_dotspacing": v("effect_dotspacing", d.dot_spacing * 100, float),
+            "effect_nodes": v("effect_nodes", d.node_count, int),
+            "effect_linkdist": v("effect_linkdist", d.link_distance * 100, float),
+        }
         for key in ("duotone", "halftone", "plexus", "bokeh"):
-            self.layer_checks[key].setChecked(self.settings.value(f"effect_layer_{key}", getattr(d, key), bool))
+            state[f"effect_layer_{key}"] = v(f"effect_layer_{key}", getattr(d, key), bool)
         for key, rgb in (("shadow", d.shadow), ("mid", d.mid), ("high", d.high)):
-            hexv = self.settings.value(f"effect_color_{key}", rgb_to_hex(rgb), str)
-            self.color_btns[key].setProperty("rgb", hexv)
-            self._apply_swatch(self.color_btns[key], hexv)
-        self.op_halftone.setValue(int(self.settings.value("effect_op_halftone", int(d.halftone_opacity * 100), int)))
-        for lo, hi, key, default in ((self.op_plexus, self.op_plexus_max, "plexus", PLEXUS_RANGE_DEFAULT),
-                                     (self.op_bokeh, self.op_bokeh_max, "bokeh", BOKEH_RANGE_DEFAULT)):
+            state[f"effect_color_{key}"] = v(f"effect_color_{key}", rgb_to_hex(rgb), str)
+        for key, default in (("plexus", PLEXUS_RANGE_DEFAULT), ("bokeh", BOKEH_RANGE_DEFAULT)):
             # 1.4.0 guardava um valor só ("effect_op_plexus"): vira o "de" da faixa.
-            low = int(self.settings.value(f"effect_op_{key}", default[0], int))
-            high = int(self.settings.value(f"effect_op_{key}_max", max(low, default[1]), int))
-            hi.setValue(max(low, high))
-            lo.setValue(low)
-        self.spin_dotspacing.setValue(float(self.settings.value("effect_dotspacing", d.dot_spacing * 100, float)))
-        self.spin_nodes.setValue(int(self.settings.value("effect_nodes", d.node_count, int)))
-        self.spin_linkdist.setValue(float(self.settings.value("effect_linkdist", d.link_distance * 100, float)))
+            low = v(f"effect_op_{key}", default[0], int)
+            state[f"effect_op_{key}"] = low
+            state[f"effect_op_{key}_max"] = v(f"effect_op_{key}_max", max(low, default[1]), int)
+        return state
+
+    def _edit_state(self) -> dict:
+        """Tudo o que é "edição" (não inclui pasta de destino nem nome dos arquivos)."""
+        state = {
+            "mirror_media": self.mirror_check.isChecked(),
+            "audio_noise": self.noise_check.isChecked(),
+            "visible_level": self.visible_combo.currentData(),
+            "speed": self.speed_spin.value(),
+            "quality": self.quality_combo.currentData(),
+            "effect_enabled": self.effect_check.isChecked(),
+            "effect_intensity": self.effect_intensity.value(),
+            "effect_op_halftone": self.op_halftone.value(),
+            "effect_op_plexus": self.op_plexus.value(),
+            "effect_op_plexus_max": self.op_plexus_max.value(),
+            "effect_op_bokeh": self.op_bokeh.value(),
+            "effect_op_bokeh_max": self.op_bokeh_max.value(),
+            "effect_dotspacing": self.spin_dotspacing.value(),
+            "effect_nodes": self.spin_nodes.value(),
+            "effect_linkdist": self.spin_linkdist.value(),
+        }
+        for key in ("duotone", "halftone", "plexus", "bokeh"):
+            state[f"effect_layer_{key}"] = self.layer_checks[key].isChecked()
+        for key in ("shadow", "mid", "high"):
+            state[f"effect_color_{key}"] = self.color_btns[key].property("rgb")
+        return state
+
+    def _apply_edit_state(self, state: dict) -> None:
+        """Coloca uma edição na tela. Campos ausentes (edições antigas) ficam como estão."""
+        def has(key):
+            return key in state and state[key] is not None
+
+        def as_bool(x):
+            return x if isinstance(x, bool) else str(x).lower() in ("1", "true", "yes")
+
+        if has("mirror_media"):
+            self.mirror_check.setChecked(as_bool(state["mirror_media"]))
+        if has("audio_noise"):
+            self.noise_check.setChecked(as_bool(state["audio_noise"]))
+        if has("visible_level"):
+            level = state["visible_level"]
+            idx = self.visible_combo.findData(level if level in VISIBLE_LEVELS else VISIBLE_DEFAULT)
+            self.visible_combo.setCurrentIndex(max(0, idx))
+        if has("speed"):
+            self.speed_spin.setValue(normalize_speed(float(state["speed"])))
+        if has("quality"):
+            idx = self.quality_combo.findData(state["quality"])
+            self.quality_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        if has("effect_enabled"):
+            self.effect_check.setChecked(as_bool(state["effect_enabled"]))
+            self.effect_box.setVisible(self.effect_check.isChecked())
+        for key, widget in (("effect_intensity", self.effect_intensity),
+                            ("effect_op_halftone", self.op_halftone),
+                            ("effect_nodes", self.spin_nodes)):
+            if has(key):
+                widget.setValue(int(state[key]))
+        for key, widget in (("effect_dotspacing", self.spin_dotspacing),
+                            ("effect_linkdist", self.spin_linkdist)):
+            if has(key):
+                widget.setValue(float(state[key]))
+        for key in ("duotone", "halftone", "plexus", "bokeh"):
+            if has(f"effect_layer_{key}"):
+                self.layer_checks[key].setChecked(as_bool(state[f"effect_layer_{key}"]))
+        for key in ("shadow", "mid", "high"):
+            if has(f"effect_color_{key}"):
+                hexv = str(state[f"effect_color_{key}"])
+                self.color_btns[key].setProperty("rgb", hexv)
+                self._apply_swatch(self.color_btns[key], hexv)
+        for lo, hi, key in ((self.op_plexus, self.op_plexus_max, "plexus"),
+                            (self.op_bokeh, self.op_bokeh_max, "bokeh")):
+            if has(f"effect_op_{key}"):
+                low = int(state[f"effect_op_{key}"])
+                high = int(state.get(f"effect_op_{key}_max") or low)
+                hi.setValue(max(low, high))
+                lo.setValue(low)
         self._update_speed_hint()
 
     def _save_settings(self) -> None:
         self.settings.setValue("output_dir", self.out_edit.text())
         self.settings.setValue("base_name", self.name_edit.text())
-        self.settings.setValue("mirror_media", self.mirror_check.isChecked())
-        self.settings.setValue("audio_noise", self.noise_check.isChecked())
-        self.settings.setValue("visible_level", self.visible_combo.currentData())
-        self.settings.setValue("speed", self.speed_spin.value())
-        self.settings.setValue("quality", self.quality_combo.currentData())
-        self.settings.setValue("effect_enabled", self.effect_check.isChecked())
-        self.settings.setValue("effect_intensity", self.effect_intensity.value())
-        for key in ("duotone", "halftone", "plexus", "bokeh"):
-            self.settings.setValue(f"effect_layer_{key}", self.layer_checks[key].isChecked())
-        for key in ("shadow", "mid", "high"):
-            self.settings.setValue(f"effect_color_{key}", self.color_btns[key].property("rgb"))
-        self.settings.setValue("effect_op_halftone", self.op_halftone.value())
-        self.settings.setValue("effect_op_plexus", self.op_plexus.value())
-        self.settings.setValue("effect_op_plexus_max", self.op_plexus_max.value())
-        self.settings.setValue("effect_op_bokeh", self.op_bokeh.value())
-        self.settings.setValue("effect_op_bokeh_max", self.op_bokeh_max.value())
-        self.settings.setValue("effect_dotspacing", self.spin_dotspacing.value())
-        self.settings.setValue("effect_nodes", self.spin_nodes.value())
-        self.settings.setValue("effect_linkdist", self.spin_linkdist.value())
+        for key, value in self._edit_state().items():
+            self.settings.setValue(key, value)
 
     @Slot()
     def _update_speed_hint(self, *args) -> None:
@@ -883,8 +1073,10 @@ class MainWindow(QMainWindow):
             self.ready_hint.setText(problems[0] if problems else "Você será notificado quando terminar.")
         for w in (self.add_files_btn, self.add_folder_btn, self.clear_btn, self.out_btn,
                   self.name_edit, self.mirror_check, self.noise_check,
-                  self.visible_combo, self.speed_spin, self.quality_combo, *self.speed_buttons):
+                  self.visible_combo, self.speed_spin, self.quality_combo, *self.speed_buttons,
+                  self.preset_combo, self.preset_save_btn):
             w.setEnabled(not running)
+        self.preset_delete_btn.setEnabled(not running and bool(self.preset_combo.currentData()))
         has_sel = bool(self.table.selectionModel().selectedRows())
         self.remove_btn.setEnabled(not running and has_sel)
         self.clear_btn.setEnabled(not running and self.model.rowCount() > 0)

@@ -65,6 +65,10 @@ Se o número já existir na pasta, ele é pulado — **nada é sobrescrito**.
   foto real no Leve, 80/80 sem recusa; imagem sintética difícil, 29 passadas e depois recusa.
   Histórico em `~/Library/Application Support/Xremover/` (macOS) ou `%APPDATA%\Xremover\` (Windows);
   apagar o arquivo zera a memória.
+- **Edições salvas** (1.4.3) → "Salvar edição" guarda com um nome tudo o que é edição (espelhar,
+  variação visível, ruído, velocidade, modo de codificação e o efeito Tech / Digital inteiro). Escolher
+  o nome na lista volta para ela na hora; mesmo nome atualiza; "Excluir" apaga. Pasta de destino e
+  nome dos arquivos não fazem parte da edição.
 - **Plexus e bokeh por faixa** (1.4.2) → posição sorteada a cada passada e opacidade sorteada entre
   "de" e "até" (valores iguais = fixa).
 
