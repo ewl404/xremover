@@ -237,6 +237,11 @@ def _visible_rng(seed: Optional[int]) -> random.Random:
     return random.Random(None if seed is None else f"visible:{seed}")
 
 
+def visible_filter(level: str, dims: Optional[tuple[int, int]], visible_seed: int) -> str:
+    """A cadeia exata da variação visível para essa semente (usada também na prévia)."""
+    return _visible_variation(_visible_rng(visible_seed), level, dims)
+
+
 def _video_variation(rng: random.Random) -> str:
     """Ajuste mínimo e aleatório de brilho/contraste/saturação, imperceptível a olho nu.
 
@@ -308,7 +313,8 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
                   overlay_path: Optional[Path] = None,
                   overlay_fps: Optional[float] = None,
                   visible_level: Optional[str] = None,
-                  dims: Optional[tuple[int, int]] = None) -> list[str]:
+                  dims: Optional[tuple[int, int]] = None,
+                  visible_seed: Optional[int] = None) -> list[str]:
     """Remove metadados, com espelhamento, ruído leve e velocidade opcionais.
 
     Toda execução aplica uma variação aleatória e imperceptível, para que o arquivo
@@ -319,10 +325,13 @@ def build_command(ffmpeg: str, src: Path, dst: Path, kind: str,
     PNG já renderizado do overlay (halftone/plexus/bokeh); duotone é feito aqui no ffmpeg.
     `visible_level` ("leve"/"media"/"forte"; None desliga): variação VISÍVEL sorteada a cada
     passada (enquadramento + cor), com ou sem o efeito. `dims` = (largura, altura) da origem.
+    `visible_seed` fixa só o sorteio da variação visível (padrão: `seed`); o runner usa
+    para ficar com a variação escolhida longe das passadas anteriores.
     """
     knob = _clamp_knob(size_knob)
     rng = random.Random(seed)
-    visible = (_visible_variation(_visible_rng(seed), visible_level, dims)
+    vseed = seed if visible_seed is None else visible_seed
+    visible = (_visible_variation(_visible_rng(vseed), visible_level, dims)
                if visible_level else "")
     use_effect = bool(effect and effect.enabled and overlay_path is not None
                       and kind in ("image", "video"))

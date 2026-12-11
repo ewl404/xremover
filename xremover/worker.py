@@ -10,7 +10,7 @@ from typing import Optional, Sequence
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .effects import EffectParams, render_overlay_png, render_overlay_sequence
+from .effects import EffectParams, randomize_per_pass, render_overlay_png, render_overlay_sequence
 from .ffmpeg_cmd import VISIBLE_DEFAULT, probe_dimensions, probe_duration
 from .runner import FileRunner
 
@@ -73,8 +73,9 @@ class BatchWorker(QObject):
         """
         if not (job.effect and job.effect.enabled):
             return None
-        # Rede de pontos/bokeh sorteada a cada passada: o efeito também sai diferente.
-        job = replace(job, effect=replace(job.effect, seed=random.getrandbits(31)))
+        # Rede de pontos/bokeh sorteada a cada passada, e a opacidade de cada um sorteada
+        # dentro da faixa escolhida: o efeito também sai diferente.
+        job = replace(job, effect=randomize_per_pass(job.effect, random.Random()))
         if job.kind == "image":
             overlay = job.dst.with_name(f"{job.dst.stem}.ovl.png")
             try:

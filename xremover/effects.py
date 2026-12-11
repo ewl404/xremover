@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -79,8 +79,28 @@ class EffectParams:
 
     seed: int = 1234
 
+    # Faixas sorteadas a cada passada (de x a y). None = usa só o valor fixo acima.
+    line_opacity_max: Optional[float] = None
+    bokeh_opacity_max: Optional[float] = None
+
     def scaled_alpha(self, base: float) -> float:
         return max(0.0, min(1.0, base)) * max(0.0, min(1.0, self.intensity))
+
+
+def randomize_per_pass(p: "EffectParams", rng: random.Random) -> "EffectParams":
+    """Sorteia o que muda a cada passada: posição da rede/bokeh e a opacidade de cada um
+    dentro da faixa escolhida (line_opacity..line_opacity_max, bokeh_opacity..bokeh_opacity_max).
+    """
+    def pick(low: float, high: Optional[float]) -> float:
+        if high is None:
+            return low
+        a, b = sorted((max(0.0, min(1.0, low)), max(0.0, min(1.0, high))))
+        return rng.uniform(a, b)
+
+    return replace(p, seed=rng.getrandbits(31),
+                   line_opacity=pick(p.line_opacity, p.line_opacity_max),
+                   bokeh_opacity=pick(p.bokeh_opacity, p.bokeh_opacity_max),
+                   line_opacity_max=None, bokeh_opacity_max=None)
 
 
 # --------------------------------------------------------------------------- #

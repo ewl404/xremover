@@ -179,3 +179,17 @@ def test_audio_noise_option_through_ui(window, tmp_path, tools, audio_test_video
     left = audio_samples(tools[0], tmp_path / "out" / "AUDIO 1.mp4")[::2]
     rms = (sum(v * v for v in left) / len(left)) ** 0.5
     assert 0.00001 < rms < 0.001 if enabled else rms < 0.000001
+
+
+def test_effect_range_controls(window):
+    window.effect_check.setChecked(True)
+    window.op_plexus.setValue(20)
+    window.op_plexus_max.setValue(70)
+    window.op_bokeh_max.setValue(5)  # "até" abaixo do "de" puxa o "de" junto
+    assert window.op_bokeh.value() == 5
+    window.op_plexus_max.setValue(10)
+    assert window.op_plexus.value() == 10
+    window.op_plexus_max.setValue(70)
+    p = window._effect_params()
+    assert (p.line_opacity, p.line_opacity_max) == (0.10, 0.70)
+    assert p.bokeh_opacity == p.bokeh_opacity_max == 0.05

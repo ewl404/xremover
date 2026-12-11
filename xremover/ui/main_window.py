@@ -30,6 +30,10 @@ from .resources import asset_path
 from .style import for_platform
 from ..effects import DUOTONE_HIGH, DUOTONE_MID, DUOTONE_SHADOW, EffectParams, hex_to_rgb, rgb_to_hex
 
+# Faixa padrão de opacidade (de, até) do plexus e do bokeh, sorteada a cada passada.
+PLEXUS_RANGE_DEFAULT = (30, 55)
+BOKEH_RANGE_DEFAULT = (15, 35)
+
 _NAT = re.compile(r"(\d+)")
 
 
@@ -134,8 +138,10 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(self.icon)
-        self.resize(1200, 780)
-        self.setMinimumSize(1000, 660)
+        self.resize(1260, 800)
+        # Só a altura mínima é fixa: a largura mínima vem do layout, então a janela nunca
+        # fica estreita a ponto de cortar os botões ou o painel de configurações.
+        self.setMinimumHeight(660)
         self.setAcceptDrops(True)
 
         self._build_ui(ffmpeg_version)
@@ -219,8 +225,10 @@ class MainWindow(QMainWindow):
         self.remove_btn.setToolTip("Remover selecionados (Delete)")
         self.clear_btn = QPushButton("Limpar")
         self.clear_btn.setObjectName("ghost")
+        top.setSpacing(6)
         for b in (self.add_files_btn, self.add_folder_btn, self.remove_btn, self.clear_btn):
             b.setCursor(Qt.PointingHandCursor)
+            b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)  # nunca corta o texto
             top.addWidget(b)
         lay.addLayout(top)
 
@@ -267,7 +275,7 @@ class MainWindow(QMainWindow):
 
     def _build_output_card(self) -> QFrame:
         card = _card()
-        card.setFixedWidth(380)
+        card.setFixedWidth(460)
         card_lay = QVBoxLayout(card)
         card_lay.setContentsMargins(22, 18, 22, 22)
         card_lay.setSpacing(10)
@@ -449,7 +457,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(8)
         name = _label(label, "muted")
-        name.setMinimumWidth(96)
+        name.setMinimumWidth(78)
         row.addWidget(name)
         s = QSlider(Qt.Horizontal)
         s.setRange(0, 100)
@@ -462,6 +470,30 @@ class MainWindow(QMainWindow):
         row.addWidget(s, 1)
         row.addWidget(val)
         return s, row
+
+    def _pct_range(self, label: str, low: int, high: int) -> tuple[QSpinBox, QSpinBox, QHBoxLayout]:
+        """Linha "Nome  de [x%] até [y%]": cada passada sorteia um valor dentro da faixa."""
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        name = _label(label, "muted")
+        name.setMinimumWidth(78)
+        row.addWidget(name)
+        spins = []
+        for text, value in (("de", low), ("até", high)):
+            row.addWidget(_label(text, "muted"))
+            sp = QSpinBox()
+            sp.setRange(0, 100)
+            sp.setSuffix("%")
+            sp.setValue(value)
+            sp.setToolTip("A cada passada a opacidade é sorteada entre os dois valores.\n"
+                          "Valores iguais = opacidade fixa.")
+            row.addWidget(sp, 1)
+            spins.append(sp)
+        lo, hi = spins
+        # Mantém de ≤ até: mexer num empurra o outro.
+        lo.valueChanged.connect(lambda v: hi.setValue(v) if hi.value() < v else None)
+        hi.valueChanged.connect(lambda v: lo.setValue(v) if lo.value() > v else None)
+        return lo, hi, row
 
     def _apply_swatch(self, btn: QPushButton, hex_color: str) -> None:
         btn.setText(hex_color)
@@ -493,8 +525,8 @@ class MainWindow(QMainWindow):
         self.effect_box = QFrame()
         self.effect_box.setObjectName("effectBox")
         box = QVBoxLayout(self.effect_box)
-        box.setContentsMargins(0, 6, 0, 0)
-        box.setSpacing(6)
+        box.setContentsMargins(0, 4, 0, 0)
+        box.setSpacing(4)
 
         self.effect_intensity, row = self._pct_slider("INTENSIDADE", int(d.intensity * 100))
         box.addLayout(row)
@@ -530,14 +562,22 @@ class MainWindow(QMainWindow):
 
         box.addWidget(_label("OPACIDADE DAS CAMADAS", "fieldLabel"))
         self.op_halftone, r1 = self._pct_slider("Halftone", int(d.halftone_opacity * 100))
-        self.op_plexus, r2 = self._pct_slider("Plexus", int(d.line_opacity * 100))
-        self.op_bokeh, r3 = self._pct_slider("Bokeh", int(d.bokeh_opacity * 100))
-        for r in (r1, r2, r3):
+        box.addLayout(r1)
+        range_hint = _label("Plexus e bokeh: posição e opacidade sorteadas a cada passada, "
+                            "dentro da faixa.", "muted")
+        range_hint.setWordWrap(True)
+        range_hint.setStyleSheet(for_platform("font-size: 9pt;"))
+        box.addWidget(range_hint)
+        self.op_plexus, self.op_plexus_max, r2 = self._pct_range(
+            "Plexus", *PLEXUS_RANGE_DEFAULT)
+        self.op_bokeh, self.op_bokeh_max, r3 = self._pct_range(
+            "Bokeh", *BOKEH_RANGE_DEFAULT)
+        for r in (r2, r3):
             box.addLayout(r)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
+        grid.setVerticalSpacing(2)
         self.spin_dotspacing = QDoubleSpinBox()
         self.spin_dotspacing.setRange(0.4, 5.0)
         self.spin_dotspacing.setSingleStep(0.1)
@@ -553,11 +593,17 @@ class MainWindow(QMainWindow):
         self.spin_linkdist.setDecimals(1)
         self.spin_linkdist.setSuffix("%")
         self.spin_linkdist.setValue(d.link_distance * 100)
-        for r, (text, widget) in enumerate((("Espaçamento dos pontos", self.spin_dotspacing),
-                                            ("Nº de nós (plexus)", self.spin_nodes),
-                                            ("Distância de ligação", self.spin_linkdist))):
-            grid.addWidget(_label(text, "muted"), r, 0)
-            grid.addWidget(widget, r, 1)
+        # Uma linha só: nome em cima de cada campo (mais compacto).
+        for c, (text, tip, widget) in enumerate((
+                ("Espaçamento", "Espaçamento dos pontos do halftone", self.spin_dotspacing),
+                ("Nº de nós", "Nº de nós da rede (plexus)", self.spin_nodes),
+                ("Ligação", "Distância máxima para ligar dois nós", self.spin_linkdist))):
+            name = _label(text, "muted")
+            name.setToolTip(tip)
+            widget.setToolTip(tip)
+            grid.addWidget(name, 0, c)
+            grid.addWidget(widget, 1, c)
+            grid.setColumnStretch(c, 1)
         box.addLayout(grid)
 
         lay.addWidget(self.effect_box)
@@ -581,7 +627,9 @@ class MainWindow(QMainWindow):
             shadow=rgb("shadow"), mid=rgb("mid"), high=rgb("high"),
             halftone_opacity=self.op_halftone.value() / 100,
             line_opacity=self.op_plexus.value() / 100,
+            line_opacity_max=self.op_plexus_max.value() / 100,
             bokeh_opacity=self.op_bokeh.value() / 100,
+            bokeh_opacity_max=self.op_bokeh_max.value() / 100,
             dot_spacing=self.spin_dotspacing.value() / 100,
             node_count=self.spin_nodes.value(),
             link_distance=self.spin_linkdist.value() / 100,
@@ -668,8 +716,13 @@ class MainWindow(QMainWindow):
             self.color_btns[key].setProperty("rgb", hexv)
             self._apply_swatch(self.color_btns[key], hexv)
         self.op_halftone.setValue(int(self.settings.value("effect_op_halftone", int(d.halftone_opacity * 100), int)))
-        self.op_plexus.setValue(int(self.settings.value("effect_op_plexus", int(d.line_opacity * 100), int)))
-        self.op_bokeh.setValue(int(self.settings.value("effect_op_bokeh", int(d.bokeh_opacity * 100), int)))
+        for lo, hi, key, default in ((self.op_plexus, self.op_plexus_max, "plexus", PLEXUS_RANGE_DEFAULT),
+                                     (self.op_bokeh, self.op_bokeh_max, "bokeh", BOKEH_RANGE_DEFAULT)):
+            # 1.4.0 guardava um valor só ("effect_op_plexus"): vira o "de" da faixa.
+            low = int(self.settings.value(f"effect_op_{key}", default[0], int))
+            high = int(self.settings.value(f"effect_op_{key}_max", max(low, default[1]), int))
+            hi.setValue(max(low, high))
+            lo.setValue(low)
         self.spin_dotspacing.setValue(float(self.settings.value("effect_dotspacing", d.dot_spacing * 100, float)))
         self.spin_nodes.setValue(int(self.settings.value("effect_nodes", d.node_count, int)))
         self.spin_linkdist.setValue(float(self.settings.value("effect_linkdist", d.link_distance * 100, float)))
@@ -691,7 +744,9 @@ class MainWindow(QMainWindow):
             self.settings.setValue(f"effect_color_{key}", self.color_btns[key].property("rgb"))
         self.settings.setValue("effect_op_halftone", self.op_halftone.value())
         self.settings.setValue("effect_op_plexus", self.op_plexus.value())
+        self.settings.setValue("effect_op_plexus_max", self.op_plexus_max.value())
         self.settings.setValue("effect_op_bokeh", self.op_bokeh.value())
+        self.settings.setValue("effect_op_bokeh_max", self.op_bokeh_max.value())
         self.settings.setValue("effect_dotspacing", self.spin_dotspacing.value())
         self.settings.setValue("effect_nodes", self.spin_nodes.value())
         self.settings.setValue("effect_linkdist", self.spin_linkdist.value())

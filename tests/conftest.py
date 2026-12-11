@@ -9,6 +9,12 @@ import pytest
 from xremover.ffmpeg_cmd import find_tool
 
 
+@pytest.fixture(autouse=True)
+def _isolated_history(tmp_path, monkeypatch):
+    """Os testes nunca gravam no histórico de passadas real do usuário."""
+    monkeypatch.setenv("XREMOVER_HISTORY_FILE", str(tmp_path / "historico_variacao.json"))
+
+
 @pytest.fixture(scope="session")
 def tools():
     ffmpeg, ffprobe = find_tool("ffmpeg"), find_tool("ffprobe")

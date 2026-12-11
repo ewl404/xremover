@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from .diversity import (ENCODE_ATTEMPTS, MIN_DISTANCE, VariationHistory, best_candidate,
+                        file_phash, levels_from, min_distance, source_key)
 from .ffmpeg_cmd import (DEFAULT_QUALITY, probe_dimensions, FIXED_SIZE_EXTS, MIN_SIZE_CHANGE, NO_WINDOW,
                          build_command, normalize_speed, parse_progress_line, probe_duration)
 
@@ -119,12 +121,31 @@ class _SizePlan:
         return (self.lo + self.hi) / 2
 
 
+@dataclass
+class _EncodeJob:
+    """O que não muda entre as tentativas de codificação de um arquivo."""
+    src: Path
+    tmp: Path
+    best: Path
+    dst: Path
+    kind: str
+    src_size: Optional[int]
+    duration: Optional[float]
+    on_progress: Callable[[float], None]
+    rng: random.Random
+    seed: int
+    opts: dict
+
+
 class FileRunner:
     """Processa arquivos um a um. `cancel()` é thread-safe e vale até o fim do lote."""
 
-    def __init__(self, ffmpeg: str, ffprobe: Optional[str]):
+    def __init__(self, ffmpeg: str, ffprobe: Optional[str],
+                 history: Optional[VariationHistory] = None):
         self.ffmpeg = ffmpeg
         self.ffprobe = ffprobe
+        # Memória das passadas de cada origem (variação visível sempre longe das anteriores).
+        self.history = history if history is not None else VariationHistory()
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._cancelled = threading.Event()
@@ -160,61 +181,136 @@ class FileRunner:
         except OSError as exc:
             return RunResult(ok=False, error=f"Não foi possível usar a pasta de saída: {exc}")
 
-        duration = probe_duration(self.ffprobe, src) if kind == "video" else None
-        if duration:  # o progresso do ffmpeg é medido no tempo do arquivo de saída
-            duration /= normalize_speed(speed)
+        speed = normalize_speed(speed) if kind == "video" else speed
+        src_duration = probe_duration(self.ffprobe, src) if kind == "video" else None
+        # O progresso do ffmpeg é medido no tempo do arquivo de saída.
+        duration = src_duration / speed if src_duration else None
         try:
             src_size: Optional[int] = src.stat().st_size
         except OSError:
             src_size = None
 
-        # O tamanho final tem que mudar pelo menos MIN_SIZE_CHANGE em relação à entrada,
-        # para mais ou para menos, e cair num valor diferente a cada execução.
         best = dst.with_name(f"{dst.stem}.tmp-best{dst.suffix}")
         _safe_unlink(best)
-        best_score: Optional[tuple] = None
         rng = random.Random()
-        seed = rng.getrandbits(32)  # mesma variação de pixels em todas as tentativas
-        # Proporção da origem: define quanto a variação visível pode girar sem borda preta.
-        dims = probe_dimensions(self.ffprobe, src) if visible_level else None
-        plan = _SizePlan(rng, kind, dst, src_size)
+        job = _EncodeJob(src=src, tmp=tmp, best=best, dst=dst, kind=kind, src_size=src_size,
+                         duration=duration, on_progress=on_progress, rng=rng,
+                         seed=rng.getrandbits(32),  # mesma variação de pixels nas tentativas
+                         opts=dict(mirror_media=mirror_media, audio_noise=audio_noise,
+                                   speed=speed, quality=quality, effect=effect,
+                                   overlay_path=overlay_path, overlay_fps=overlay_fps))
+        try:
+            if visible_level:
+                return self._run_unique(job, visible_level, src_duration)
+            result = self._encode_best(job, None, None, None)
+            return self._deliver(job) if result.ok else result
+        finally:
+            _safe_unlink(best)
+            _safe_unlink(tmp)
+
+    def _deliver(self, job: "_EncodeJob") -> RunResult:
+        try:
+            job.best.rename(job.dst)
+        except OSError as exc:
+            return RunResult(ok=False, error=f"Não foi possível salvar '{job.dst.name}': {exc}")
+        job.on_progress(100.0)
+        return RunResult(ok=True)
+
+    def _encode_best(self, job: "_EncodeJob", level: Optional[str], visible_seed: Optional[int],
+                     dims) -> RunResult:
+        """Codifica até acertar o tamanho e deixa o melhor resultado em `job.best`.
+
+        O tamanho final tem que mudar pelo menos MIN_SIZE_CHANGE em relação à entrada,
+        para mais ou para menos, e cair num valor diferente a cada execução.
+        """
+        _safe_unlink(job.best)
+        best_score: Optional[tuple] = None
+        plan = _SizePlan(job.rng, job.kind, job.dst, job.src_size)
         knob = plan.first_knob()
         while knob is not None:
-            cmd = build_command(self.ffmpeg, src, tmp, kind,
-                                mirror_media=mirror_media, audio_noise=audio_noise,
-                                speed=speed, quality=quality, seed=seed, size_knob=knob,
-                                effect=effect, overlay_path=overlay_path,
-                                overlay_fps=overlay_fps,
-                                visible_level=visible_level, dims=dims)
-            result = self._encode(cmd, tmp, duration, on_progress)
+            cmd = build_command(self.ffmpeg, job.src, job.tmp, job.kind, **job.opts,
+                                seed=job.seed, size_knob=knob, visible_level=level,
+                                dims=dims, visible_seed=visible_seed)
+            result = self._encode(cmd, job.tmp, job.duration, job.on_progress)
             if not result.ok:
-                _safe_unlink(best)
                 return result
-            size = tmp.stat().st_size
+            size = job.tmp.stat().st_size
             score = plan.score(size)
             if best_score is None or score > best_score:
                 try:
-                    tmp.replace(best)
+                    job.tmp.replace(job.best)
                 except OSError as exc:
-                    _safe_unlink(tmp)
-                    _safe_unlink(best)
-                    return RunResult(ok=False, error=f"Não foi possível salvar '{dst.name}': {exc}")
+                    return RunResult(ok=False,
+                                     error=f"Não foi possível salvar '{job.dst.name}': {exc}")
                 best_score = score
             else:
-                _safe_unlink(tmp)
+                _safe_unlink(job.tmp)
             if self.cancelled:
-                _safe_unlink(best)
                 return RunResult(ok=False, cancelled=True)
             knob = plan.next_knob(knob, size)
-
-        try:
-            best.rename(dst)
-        except OSError as exc:
-            _safe_unlink(best)
-            return RunResult(ok=False, error=f"Não foi possível salvar '{dst.name}': {exc}")
-
-        on_progress(100.0)
         return RunResult(ok=True)
+
+    def _run_unique(self, job: "_EncodeJob", level: str,
+                    src_duration: Optional[float]) -> RunResult:
+        """Garantia de mídia nova: só entrega se o pHash do ARQUIVO FINAL ficar a pelo menos
+        MIN_DISTANCE da origem e de todas as saídas anteriores dessa origem.
+
+        Nível esgotado -> sobe de nível. Tudo esgotado -> falha, sem salvar nada repetido.
+        """
+        mirror = bool(job.opts["mirror_media"])
+        # Vídeo: compara por um quadro do começo/meio (na origem e no tempo da saída).
+        seek_src = min(src_duration / 4, 5.0) if src_duration else None
+        seek_out = seek_src / job.opts["speed"] if seek_src else None
+        base_png = job.dst.with_name(f"{job.dst.stem}.tmp-base.png")
+        try:
+            # Proporção da origem: define quanto a variação visível pode girar sem borda preta.
+            dims = probe_dimensions(self.ffprobe, job.src)
+            key = source_key(job.src, mirror)
+            history = self.history.get(key)
+            refs = [file_phash(self.ffmpeg, job.src, seek_src), *history]
+            base, base_mirror = job.src, mirror
+            effect = job.opts["effect"]
+            if (job.kind == "image" and effect is not None and effect.enabled
+                    and job.opts["overlay_path"] is not None):
+                # A variação visível entra depois do efeito: a prévia parte da imagem já
+                # composta (efeito + espelho), para prever o arquivo final com exatidão.
+                cmd = build_command(self.ffmpeg, job.src, base_png, "image", **job.opts,
+                                    seed=job.seed)
+                result = self._encode(cmd, base_png, None, lambda _p: None)
+                if not result.ok:
+                    return result
+                base, base_mirror = base_png, False
+            rejected: list[int] = []
+            for lvl in levels_from(level):
+                need = MIN_DISTANCE[lvl]
+                for _attempt in range(ENCODE_ATTEMPTS):
+                    cand = best_candidate(self.ffmpeg, base, lvl, dims, mirror=base_mirror,
+                                          refs=refs + rejected, need=need, rng=job.rng,
+                                          seek=seek_src if base is job.src else None,
+                                          should_stop=lambda: self.cancelled)
+                    if self.cancelled:
+                        return RunResult(ok=False, cancelled=True)
+                    if cand is None or cand[1] < need:
+                        break  # este nível não tem mais variação nova para essa origem
+                    result = self._encode_best(job, lvl, cand[0], dims)
+                    if not result.ok:
+                        return result
+                    final = file_phash(self.ffmpeg, job.best, seek_out)
+                    if min_distance(final, refs) >= need:
+                        delivered = self._deliver(job)
+                        if delivered.ok:
+                            self.history.add(key, final)
+                        return delivered
+                    rejected.append(final)
+            return RunResult(ok=False, error=(
+                f"Esta mídia já saiu {len(history)} vezes e não há mais variação nova "
+                "(nem no nível Forte). Nada repetido foi salvo."))
+        except Exception as exc:  # sem conseguir verificar, não entrega
+            if self.cancelled:
+                return RunResult(ok=False, cancelled=True)
+            return RunResult(ok=False, error=f"Não foi possível garantir uma saída nova: {exc}")
+        finally:
+            _safe_unlink(base_png)
 
     def _encode(self, cmd: list[str], tmp: Path, duration: Optional[float],
                 on_progress: Callable[[float], None]) -> RunResult:

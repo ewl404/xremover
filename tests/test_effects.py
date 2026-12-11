@@ -193,3 +193,27 @@ def test_effect_off_restores_default_output(qapp, tools, sample_png, tmp_path):
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "blend=all_mode=screen" not in " ".join(cmd)
+
+
+def test_per_pass_opacity_within_range():
+    import random
+    from xremover.effects import randomize_per_pass
+    p = EffectParams(enabled=True, line_opacity=0.2, line_opacity_max=0.6,
+                     bokeh_opacity=0.1, bokeh_opacity_max=0.3)
+    rng = random.Random(5)
+    picks = [randomize_per_pass(p, rng) for _ in range(200)]
+    lines = [q.line_opacity for q in picks]
+    bokehs = [q.bokeh_opacity for q in picks]
+    assert all(0.2 <= v <= 0.6 for v in lines) and all(0.1 <= v <= 0.3 for v in bokehs)
+    assert max(lines) - min(lines) > 0.3 and max(bokehs) - min(bokehs) > 0.15  # varia de verdade
+    assert len({q.seed for q in picks}) == 200  # posição da rede/bokeh nova a cada passada
+
+
+def test_per_pass_fixed_when_no_range():
+    import random
+    from xremover.effects import randomize_per_pass
+    p = EffectParams(enabled=True, line_opacity=0.4, bokeh_opacity=0.25)
+    q = randomize_per_pass(p, random.Random(1))
+    assert (q.line_opacity, q.bokeh_opacity) == (0.4, 0.25) and q.seed != p.seed
+    same = EffectParams(enabled=True, line_opacity=0.5, line_opacity_max=0.5)
+    assert randomize_per_pass(same, random.Random(2)).line_opacity == 0.5

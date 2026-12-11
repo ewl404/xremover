@@ -86,13 +86,17 @@ QLineEdit:read-only {{ color: #c9cde0; }}
 QLineEdit:disabled {{ color: {MUTED}; }}
 
 /* ---------- Velocidade / modo ---------- */
-QDoubleSpinBox, QComboBox {{
+QSpinBox, QDoubleSpinBox, QComboBox {{
     background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 10px;
     padding: 8px 12px; font-weight: 600;
 }}
-QDoubleSpinBox:hover, QComboBox:hover {{ border-color: #343b52; }}
-QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {ACCENT_A}; }}
-QDoubleSpinBox:disabled, QComboBox:disabled {{ color: {MUTED}; }}
+QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{ border-color: #343b52; }}
+QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {ACCENT_A}; }}
+QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{ color: {MUTED}; }}
+/* Campos compactos do efeito (faixas de opacidade, espaçamento, nós) */
+QFrame#effectBox QSpinBox, QFrame#effectBox QDoubleSpinBox {{
+    padding: 4px 8px; border-radius: 8px;
+}}
 QComboBox::drop-down {{ border: none; width: 26px; }}
 QComboBox QAbstractItemView {{
     background: {SURFACE_2}; border: 1px solid {BORDER}; border-radius: 8px;

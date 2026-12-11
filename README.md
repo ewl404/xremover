@@ -55,6 +55,19 @@ Se o número já existir na pasta, ele é pulado — **nada é sobrescrito**.
   Leve 2–4 · Média 2–6 · Forte 8–18. Leve/Média parecem a mesma foto; Forte é notável lado a lado
   e pode cortar textos encostados na borda. Nenhum nível garante que plataformas não reconheçam o conteúdo.
 
+- **Garantia de imagem nova** (1.4.2) → o app guarda o pHash de cada saída por origem (identificada
+  pelo conteúdo, não pelo nome; o histórico nunca zera) e só entrega um arquivo se o pHash **do arquivo
+  final** ficar a uma distância mínima da origem e de todas as saídas anteriores: Leve 4 · Média 6 ·
+  Forte 8 (0 = igual para um detector; implementações de pHash divergem em até ~2, por isso o mínimo é 4).
+  Para chegar lá, testa centenas de sorteios numa prévia e usa o mais distante. Se o nível esgotar, sobe
+  (Leve → Média → Forte); se até o Forte esgotar, o arquivo falha com aviso e nada repetido é salvo.
+  Medido: 12 passadas da mesma imagem, 12/12 dentro do mínimo em todos os níveis (~2 s por imagem);
+  foto real no Leve, 80/80 sem recusa; imagem sintética difícil, 29 passadas e depois recusa.
+  Histórico em `~/Library/Application Support/Xremover/` (macOS) ou `%APPDATA%\Xremover\` (Windows);
+  apagar o arquivo zera a memória.
+- **Plexus e bokeh por faixa** (1.4.2) → posição sorteada a cada passada e opacidade sorteada entre
+  "de" e "até" (valores iguais = fixa).
+
 ## Baixar (Windows)
 O GitHub gera `Xremover-<versão>-Windows-x64.zip` (com o ffmpeg embutido) a cada push no master:
 aba **Actions** > **Build Windows (ZIP)** > última execução > *Artifacts*. Extraia e abra `Xremover\Xremover.exe`.
